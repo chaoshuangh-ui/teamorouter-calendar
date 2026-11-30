@@ -490,7 +490,7 @@ func heatColor(cost, mx float64) (graphics.Color, graphics.Color) {
 
 // ---- quota palette ----
 // quotaColor maps a remaining fraction (0..1) onto a green-yellow-red ramp:
-// <=30% stays red, >=70% stays green, and the middle is a smooth blend. It is
+// <=30% stays red, >=70% stays deep teal, and the middle is a smooth blend. It is
 // used for the quota text in the popup, not for the calendar heatmap.
 func quotaColor(frac float64) color.Color {
 	if math.IsNaN(frac) || frac < 0 {
@@ -504,7 +504,7 @@ func quotaColor(frac float64) color.Color {
 	case frac <= 0.3:
 		r, g, b = 232, 86, 96
 	case frac >= 0.7:
-		r, g, b = 64, 200, 128
+		r, g, b = 36, 110, 88 // deep teal, calmer on the dark card
 	case frac <= 0.5:
 		u := (frac - 0.3) / 0.2
 		r = byte(float64(232) + (235-232)*u)
@@ -512,9 +512,9 @@ func quotaColor(frac float64) color.Color {
 		b = byte(float64(96) + (80-96)*u)
 	default:
 		u := (frac - 0.5) / 0.2
-		r = byte(float64(235) + (64-235)*u)
-		g = byte(float64(190) + (200-190)*u)
-		b = byte(float64(80) + (128-80)*u)
+		r = byte(float64(235) + (36-235)*u)
+		g = byte(float64(190) + (110-190)*u)
+		b = byte(float64(80) + (88-80)*u)
 	}
 	return graphics.RGB(r, g, b)
 }
