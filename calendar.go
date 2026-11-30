@@ -386,7 +386,10 @@ func (v *calendarView) Mount(ui.BuildContext) gui.Widget {
 				m.panel.toggleTodo(items[i].ID)
 			}
 			w.todoInputActive = false
-		case a >= hitTodoDel:
+		// Keep the panel ranges from swallowing the chart-bar actions above
+		// 1000; otherwise clicking a bar would be treated as a todo deletion
+		// and the day tooltip could never be pinned.
+		case a >= hitTodoDel && a < hitDashBarMin:
 			today := time.Now().Format("2006-01-02")
 			items := m.panel.todayTodos(today)
 			i := a - hitTodoDel

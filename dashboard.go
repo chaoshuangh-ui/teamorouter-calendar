@@ -463,6 +463,12 @@ func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 	w.paintDashTooltip(p, d)
 }
 
+// dashTooltipHeight is the height of the click tooltip for the given number of
+// service and model rows. Kept separate so the layout can be range-checked.
+func dashTooltipHeight(serviceRows, familyRows int) float32 {
+	return 61 + float32(serviceRows+familyRows)*13
+}
+
 func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 	idx := -1
 	if w.dashTip >= 0 && w.dashTip < len(d.Days) {
@@ -474,42 +480,10 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		return
 	}
 	day := d.Days[idx]
-	const tw, th float32 = 164, 124
-	px := dashChartX + dashPlotLeftPad + float32(idx)*(dashChartW-dashPlotLeftPad-dashPlotRightPad)/float32(len(d.Days)) + 8
-	py := dashChartY + 28
-	if px+tw > dashChartX+dashChartW-8 {
-		px -= tw + 16
-	}
-	if px < dashChartX+8 {
-		px = dashChartX + 8
-	}
-	p.FillRoundRect(geometry.Rect(px, py, tw, th), 7, graphics.RGB(24, 28, 38))
-	p.DrawRoundRect(geometry.Rect(px, py, tw, th), 7, 1, graphics.RGB(86, 96, 120))
-	text(p, day.Key, px+9, py+5, tw-18, 13, 9,
-		typography.FontWeightSemibold, graphics.RGB(232, 238, 248), typography.TextAlignBegin)
-	text(p, "总计 "+formatTokens(day.Total), px+9, py+19, tw-18, 13, 9,
-		typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
 
-	// Service split first, then the model families behind those tokens.
-	row := float32(35)
-	for _, name := range dashServiceOrder {
-		u, ok := day.Services[name]
-		if !ok || u.Total() <= 0 {
-			continue
-		}
-		p.FillRect(geometry.Rect(px+10, row+3, 6, 6), dashServiceColors[name])
-		text(p, name, px+21, row, 74, 12, 8,
-			typography.FontWeightRegular, graphics.RGB(186, 196, 214), typography.TextAlignBegin)
-		text(p, formatTokens(u.Total()), px+96, row, tw-104, 12, 8,
-			typography.FontWeightMedium, graphics.RGB(232, 238, 248), typography.TextAlignEnd)
-		row += 13
-	}
-
-	p.DrawLine(geometry.Point{X: px + 9, Y: py + 77}, geometry.Point{X: px + tw - 9, Y: py + 77},
-		1, graphics.RGB(64, 72, 92))
-	text(p, "模型", px+9, py+79, tw-18, 12, 8,
-		typography.FontWeightMedium, graphics.RGB(146, 156, 178), typography.TextAlignBegin)
-
+	// Collect the model families first: the box height and every row below the
+	// header come from one cursor, so no service or model line can be painted
+	// outside the rounded rectangle.
 	families := map[string]int64{}
 	for _, u := range day.Services {
 		for _, mo := range u.Models {
@@ -523,16 +497,66 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		}
 	}
 	sortPairs(pairs)
-	for i, pr := range pairs {
-		if i >= 2 {
-			break
+	if len(pairs) > 2 {
+		pairs = pairs[:2]
+	}
+	serviceRows := 0
+	for _, name := range dashServiceOrder {
+		if u, ok := day.Services[name]; ok && u.Total() > 0 {
+			serviceRows++
 		}
-		y := py + 94 + float32(i)*13
-		p.FillRect(geometry.Rect(px+10, y+3, 6, 6), dashModelColors[pr.name])
-		text(p, pr.name, px+21, y, 64, 12, 8,
+	}
+
+	const tw float32 = 164
+	th := dashTooltipHeight(serviceRows, len(pairs))
+	px := dashChartX + dashPlotLeftPad + float32(idx)*(dashChartW-dashPlotLeftPad-dashPlotRightPad)/float32(len(d.Days)) + 8
+	py := dashChartY + 28
+	if px+tw > dashChartX+dashChartW-8 {
+		px -= tw + 16
+	}
+	if px < dashChartX+8 {
+		px = dashChartX + 8
+	}
+	if py+th > dashChartY+dashChartH-6 {
+		py = dashChartY + dashChartH - 6 - th
+	}
+
+	p.FillRoundRect(geometry.Rect(px, py, tw, th), 7, graphics.RGB(24, 28, 38))
+	p.DrawRoundRect(geometry.Rect(px, py, tw, th), 7, 1, graphics.RGB(86, 96, 120))
+	text(p, day.Key, px+9, py+5, tw-18, 13, 9,
+		typography.FontWeightSemibold, graphics.RGB(232, 238, 248), typography.TextAlignBegin)
+	text(p, "总计 "+formatTokens(day.Total), px+9, py+19, tw-18, 13, 9,
+		typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
+
+	// Service split first, then the model families behind those tokens.
+	row := py + 34
+	for _, name := range dashServiceOrder {
+		u, ok := day.Services[name]
+		if !ok || u.Total() <= 0 {
+			continue
+		}
+		p.FillRect(geometry.Rect(px+10, row+3, 6, 6), dashServiceColors[name])
+		text(p, name, px+21, row, 74, 12, 8,
 			typography.FontWeightRegular, graphics.RGB(186, 196, 214), typography.TextAlignBegin)
-		text(p, formatTokens(pr.v), px+88, y, tw-96, 12, 8,
+		text(p, formatTokens(u.Total()), px+96, row, tw-104, 12, 8,
 			typography.FontWeightMedium, graphics.RGB(232, 238, 248), typography.TextAlignEnd)
+		row += 13
+	}
+
+	row += 5
+	p.DrawLine(geometry.Point{X: px + 9, Y: row}, geometry.Point{X: px + tw - 9, Y: row},
+		1, graphics.RGB(64, 72, 92))
+	row += 4
+	text(p, "模型", px+9, row, tw-18, 12, 8,
+		typography.FontWeightMedium, graphics.RGB(146, 156, 178), typography.TextAlignBegin)
+	row += 14
+	for _, pr := range pairs {
+		p.FillRect(geometry.Rect(px+10, row+3, 6, 6), dashModelColors[pr.name])
+		text(p, pr.name, px+21, row, 64, 12, 8,
+			typography.FontWeightRegular, graphics.RGB(186, 196, 214), typography.TextAlignBegin)
+		text(p, formatTokens(pr.v), px+88, row, tw-96, 12, 8,
+			typography.FontWeightMedium, graphics.RGB(232, 238, 248), typography.TextAlignEnd)
+		row += 13
 	}
 }
 
