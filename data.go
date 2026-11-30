@@ -60,13 +60,14 @@ type MonthData struct {
 
 // AppData is everything the UI needs.
 type AppData struct {
-	Months   []MonthData
-	MaxCost  float64
-	Balance  string
-	Codex    *CodexUsage // current Codex quota snapshot
-	Anti     *AntiQuota  // current Antigravity quota snapshot
-	TodayKey string
-	Updated  time.Time
+	Months    []MonthData
+	MaxCost   float64
+	Balance   string
+	Codex     *CodexUsage         // current Codex quota snapshot
+	Anti      *AntiQuota          // current Antigravity quota snapshot
+	QuotaDays map[string]DayQuota // recorded daily usage, keyed by YYYY-MM-DD
+	TodayKey  string
+	Updated   time.Time
 }
 
 var tokenFields = []string{
@@ -259,6 +260,7 @@ func loadData() (*AppData, error) {
 	data.Balance = fetchBalance()
 	data.Codex = fetchCodexUsage()
 	data.Anti = fetchAntiQuota()
+	data.QuotaDays = recordQuota(data)
 	return data, nil
 }
 

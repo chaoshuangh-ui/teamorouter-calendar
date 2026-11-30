@@ -773,7 +773,18 @@ func (w *calendarWidget) paintGrid(p gui.Painter) {
 		y := gridY + float32(row)*(cellH+gapY)
 		rect := geometry.Rect(x, y, cellW, cellH)
 		dd := mo.Days[idx]
-		bg, fg := heatColor(dd.Cost, mx)
+		var bg, fg graphics.Color
+		if q, ok := m.data.QuotaDays[dd.Key]; ok {
+			// Recorded usage drives the cell: heavy use -> red, light -> green.
+			bg = graphics.ColorOf(quotaColor(1 - q.Usage))
+			fg = graphics.RGB(150, 158, 176)
+			if q.Usage > 0.58 {
+				fg = graphics.RGB(255, 255, 255)
+			}
+		} else {
+			// No snapshot for this day yet: leave the cell blank.
+			bg, fg = heatColor(0, mx)
+		}
 		if w.hover == hitDayMin+idx {
 			bg = graphics.RGBA(70, 76, 98, 255)
 		}
@@ -792,8 +803,8 @@ func (w *calendarWidget) paintLegend(p gui.Painter) {
 		typography.FontWeightSemibold, graphics.RGB(100, 110, 130), typography.TextAlignBegin)
 	barX, barW := contentX+42, float32(150)
 	for i := 0; i < 80; i++ {
-		t := float64(i) / 79
-		bg, _ := heatColor(t*m.data.MaxCost, m.data.MaxCost)
+		u := float64(i) / 79
+		bg := graphics.ColorOf(quotaColor(1 - u))
 		p.FillRect(geometry.Rect(barX+float32(i)*(barW/80), legendY+6, barW/80+0.6, 8), bg)
 	}
 	text(p, "MORE", barX+barW+8, legendY, 40, 20, 8,
