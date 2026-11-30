@@ -488,6 +488,73 @@ func heatColor(cost, mx float64) (graphics.Color, graphics.Color) {
 	return graphics.RGB(r, g, b), fg
 }
 
+// ---- quota palette ----
+// quotaColor maps a remaining fraction (0..1) onto a green-yellow-red ramp:
+// <=30% stays red, >=70% stays green, and the middle is a smooth blend. It is
+// used for the quota text in the popup, not for the calendar heatmap.
+func quotaColor(frac float64) color.Color {
+	if math.IsNaN(frac) || frac < 0 {
+		frac = 0
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	var r, g, b byte
+	switch {
+	case frac <= 0.3:
+		r, g, b = 232, 86, 96
+	case frac >= 0.7:
+		r, g, b = 64, 200, 128
+	case frac <= 0.5:
+		u := (frac - 0.3) / 0.2
+		r = byte(float64(232) + (235-232)*u)
+		g = byte(float64(86) + (190-86)*u)
+		b = byte(float64(96) + (80-96)*u)
+	default:
+		u := (frac - 0.5) / 0.2
+		r = byte(float64(235) + (64-235)*u)
+		g = byte(float64(190) + (200-190)*u)
+		b = byte(float64(80) + (128-80)*u)
+	}
+	return graphics.RGB(r, g, b)
+}
+
+// Money amounts have no natural "full" value. Map a dollar balance onto the
+// same ramp using a low/high reference; unparsable values stay neutral so a
+// failed fetch never looks like an exhausted quota.
+const (
+	quotaMoneyLow  = 2.0
+	quotaMoneyHigh = 20.0
+)
+
+func moneyColor(s string) color.Color {
+	clean := strings.ReplaceAll(strings.TrimSpace(s), ",", "")
+	clean = strings.TrimPrefix(clean, "$")
+	v, err := strconv.ParseFloat(clean, 64)
+	if err != nil {
+		return graphics.RGB(180, 190, 210)
+	}
+	return quotaColor((v - quotaMoneyLow) / (quotaMoneyHigh - quotaMoneyLow))
+}
+
+// textWidth measures a label so several coloured quota fragments can be laid
+// out side by side without overflowing the popup.
+func textWidth(s string, size float32, weight typography.FontWeight) float32 {
+	if s == "" || gui.App == nil || gui.App.Typography() == nil {
+		return 0
+	}
+	tl, err := gui.App.Typography().NewTextLayout(s, typography.TextFormat{
+		Font:      typography.FontInfo{Family: "Segoe UI", Size: size, Weight: weight},
+		TextAlign: typography.TextAlignBegin,
+	}, 1000, 100)
+	if err != nil {
+		return 0
+	}
+	defer tl.Destroy()
+	w, _ := tl.MeasureSize()
+	return w
+}
+
 // ---- text helper ----
 func text(p gui.Painter, s string, x, y, w, h, size float32, weight typography.FontWeight, col color.Color, align typography.TextAlignment) {
 	if gui.App == nil || gui.App.Typography() == nil || w <= 0 || h <= 0 {
@@ -732,7 +799,7 @@ func (w *calendarWidget) paintLegend(p gui.Painter) {
 	text(p, "MORE", barX+barW+8, legendY, 40, 20, 8,
 		typography.FontWeightSemibold, graphics.RGB(100, 110, 130), typography.TextAlignBegin)
 	text(p, "BALANCE  "+m.data.Balance, 250, legendY, 122, 20, 9,
-		typography.FontWeightSemibold, graphics.RGB(180, 190, 210), typography.TextAlignEnd)
+		typography.FontWeightSemibold, moneyColor(m.data.Balance), typography.TextAlignEnd)
 
 	p.DrawLine(geometry.Point{X: contentX, Y: 472}, geometry.Point{X: 372, Y: 472}, 1, graphics.RGBA(48, 54, 70, 255))
 	text(p, "CLICK A DAY FOR DETAILS", contentX, footerY, 250, 20, 8,
@@ -782,11 +849,12 @@ func (w *calendarWidget) paintPopup(p gui.Painter) {
 		text(p, label, px+20, y, pw-40, 14, 9,
 			typography.FontWeightSemibold, graphics.RGB(180, 190, 210), typography.TextAlignBegin)
 	}
-	kv := func(label, value string, y float32) {
+	neutral := graphics.RGB(236, 240, 248)
+	kv := func(label, value string, y float32, vc color.Color) {
 		text(p, label, px+20, y, 150, 18, 8,
 			typography.FontWeightSemibold, graphics.RGB(120, 130, 150), typography.TextAlignBegin)
 		text(p, value, px+170, y, pw-190, 18, 13,
-			typography.FontWeightSemibold, graphics.RGB(236, 240, 248), typography.TextAlignEnd)
+			typography.FontWeightSemibold, vc, typography.TextAlignEnd)
 	}
 
 	// --- this day's TeamoRouter usage ---
@@ -798,10 +866,10 @@ func (w *calendarWidget) paintPopup(p gui.Painter) {
 			modelName += "  +" + itoa(len(dd.Models)-1)
 		}
 	}
-	kv("TOKEN", formatTokens(dd.Tokens), py+68)
-	kv("MODEL", modelName, py+92)
-	kv("COST", "$"+fmtFloat(dd.Cost), py+116)
-	kv("BALANCE", m.data.Balance, py+140)
+	kv("TOKEN", formatTokens(dd.Tokens), py+68, neutral)
+	kv("MODEL", modelName, py+92, neutral)
+	kv("COST", "$"+fmtFloat(dd.Cost), py+116, neutral)
+	kv("BALANCE", m.data.Balance, py+140, moneyColor(m.data.Balance))
 
 	p.DrawLine(geometry.Point{X: px + 20, Y: py + 168}, geometry.Point{X: px + pw - 20, Y: py + 168}, 1, graphics.RGBA(60, 66, 84, 255))
 
@@ -815,7 +883,7 @@ func (w *calendarWidget) paintPopup(p gui.Painter) {
 		if codex != nil && codex.Error != "" {
 			msg = codex.Error
 		}
-		kv("STATUS", msg, py+210)
+		kv("STATUS", msg, py+210, neutral)
 	} else {
 		label := "CODEX"
 		if codex.Plan != "" {
@@ -823,21 +891,41 @@ func (w *calendarWidget) paintPopup(p gui.Painter) {
 		}
 		service(label, py+194)
 		if codex.Primary != nil {
-			kv("PRIMARY "+windowSpan(codex.Primary), codexState(codex.Primary), py+210)
+			frac := (100 - codex.Primary.UsedPercent) / 100
+			kv("PRIMARY "+windowSpan(codex.Primary), codexState(codex.Primary), py+210, quotaColor(frac))
 		}
 		if codex.Secondary != nil {
-			kv("SECONDARY "+windowSpan(codex.Secondary), codexState(codex.Secondary), py+232)
+			frac := (100 - codex.Secondary.UsedPercent) / 100
+			kv("SECONDARY "+windowSpan(codex.Secondary), codexState(codex.Secondary), py+232, quotaColor(frac))
 		}
 		if codex.Credits != "" {
-			kv("CREDITS", codex.Credits+" credits", py+254)
+			kv("CREDITS", codex.Credits+" credits", py+254, moneyColor(codex.Credits))
 		}
 	}
 
 	service("ANTIGRAVITY", py+280)
 	anti := m.data.Anti
 	if anti == nil || anti.Error != "" || !anti.Available {
-		kv("STATUS", "not running", py+298)
+		kv("STATUS", "not running", py+298, neutral)
 	} else {
+		// Every bucket has its own remaining fraction, so paint the windows
+		// as separate coloured fragments rather than one neutral string.
+		antiRow := func(name string, g AntiGroup, y float32) {
+			text(p, name, px+20, y, 128, 18, 8,
+				typography.FontWeightSemibold, graphics.RGB(120, 130, 150), typography.TextAlignBegin)
+			x := px + 150
+			const fs float32 = 10
+			for _, b := range g.Buckets {
+				s := b.Label + " " + itoa(int(math.Round(b.Remaining*100))) + "%"
+				w := textWidth(s, fs, typography.FontWeightSemibold)
+				if x+w > px+pw-20 {
+					break
+				}
+				text(p, s, x, y, w+2, 18, fs,
+					typography.FontWeightSemibold, quotaColor(b.Remaining), typography.TextAlignBegin)
+				x += w + 8
+			}
+		}
 		// The popup has room for five rows; an overflow indicator keeps the
 		// remaining groups from being painted over the card border.
 		const maxGroups = 5
@@ -845,10 +933,10 @@ func (w *calendarWidget) paintPopup(p gui.Painter) {
 			if i >= maxGroups {
 				break
 			}
-			kv(antiGroupName(g.Name), antiGroupValue(g), py+298+float32(i)*20)
+			antiRow(antiGroupName(g.Name), g, py+298+float32(i)*20)
 		}
 		if len(anti.Groups) > maxGroups {
-			kv("MORE", "+"+itoa(len(anti.Groups)-maxGroups)+" groups", py+298+float32(maxGroups)*20)
+			kv("MORE", "+"+itoa(len(anti.Groups)-maxGroups)+" groups", py+298+float32(maxGroups)*20, neutral)
 		}
 	}
 }
