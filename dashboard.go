@@ -36,12 +36,15 @@ const (
 	dashSubtitleY float32 = 250
 
 	dashChartX, dashChartY float32 = 28, 276
-	dashChartW, dashChartH float32 = 344, 176
+	dashChartW, dashChartH float32 = 344, 122
 	dashPlotLeftPad        float32 = 34
 	dashPlotRightPad       float32 = 10
 	dashPlotTopPad         float32 = 14
 	dashPlotBottomPad      float32 = 30
 	dashDotPitch           float32 = 6
+
+	dashQuotaX, dashQuotaY float32 = 28, 404
+	dashQuotaW, dashQuotaH float32 = 344, 58
 )
 
 // dashRangeNames are cycled by clicking the date-range pill. Index 1 (last 15
@@ -322,6 +325,7 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 	w.paintDashLegend(p, d)
 
 	w.paintDashChart(p, d)
+	w.paintDashQuota(p)
 	w.paintDashFooter(p, d)
 }
 
@@ -514,8 +518,8 @@ func sortPairs(ps []dashPair) {
 
 func (w *calendarWidget) paintDashFooter(p gui.Painter, d dashData) {
 	summary := fmt.Sprintf("峰值 %s (%s)  ·  日均 %s", formatTokens(d.MaxDaily), d.PeakDate, formatTokens(d.AvgDaily))
-	text(p, summary, dashKeyX, 458, 344, 14, 8.5,
+	text(p, summary, dashKeyX, 466, 344, 14, 8.5,
 		typography.FontWeightMedium, graphics.RGB(146, 156, 178), typography.TextAlignBegin)
-	text(p, "点击日期范围切换预设 · 点击柱体查看详情", dashKeyX, 476, 344, 14, 7.5,
+	text(p, "点击日期范围切换预设 · 点击柱体查看详情", dashKeyX, 484, 344, 12, 7.5,
 		typography.FontWeightRegular, graphics.RGB(100, 110, 132), typography.TextAlignBegin)
 }
