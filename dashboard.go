@@ -40,9 +40,9 @@ const (
 	dashQuotaW, dashQuotaH float32 = 344, 142
 )
 
-// dashRangeNames are cycled by clicking the date-range pill. Index 1 (last 15
-// days) is the initial selection because it matches the usual "15 至 30" view.
-var dashRangeNames = [4]string{"近 7 天", "近 15 天", "近 30 天", "本月"}
+// dashRangeNames are cycled by clicking the date-range pill. Only the two
+// requested presets remain; index 1 (last 30 days) is the default.
+var dashRangeNames = [2]string{"近 7 天", "近 30 天"}
 
 var dashFamilyOrder = []string{"Claude", "GPT", "Gemini", "Kimi", "DeepSeek", "Other"}
 
@@ -115,16 +115,10 @@ type dashData struct {
 }
 
 func dashStart(today time.Time, idx int) time.Time {
-	switch idx {
-	case 0:
+	if idx <= 0 {
 		return today.AddDate(0, 0, -6)
-	case 2:
-		return today.AddDate(0, 0, -29)
-	case 3:
-		return time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.Local)
-	default:
-		return today.AddDate(0, 0, -14)
 	}
+	return today.AddDate(0, 0, -29)
 }
 
 // buildDashData flattens the monthly aggregates into the contiguous date

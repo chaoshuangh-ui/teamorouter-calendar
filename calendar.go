@@ -86,7 +86,7 @@ type appModel struct {
 	widget    *calendarWidget
 	hwnd      winapi.HWND
 	page      int     // 0 = token dashboard, 1 = daily panel
-	dashRange int     // 0..3 = last 7/15/30 days, this month
+	dashRange int     // 0..1 = last 7/30 days
 	zoom      float32 // uniform content zoom, 1 = 100%
 	panel     *panelState
 	tracker   *workTracker

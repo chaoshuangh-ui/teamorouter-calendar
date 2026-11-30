@@ -73,10 +73,9 @@ func TestBuildDashData(t *testing.T) {
 			got.Days[0].Key, got.Days[6].Key, dayKey(6), dayKey(0))
 	}
 
-	month := buildDashData(d, 3)
-	wantDays := today.Day()
-	if len(month.Days) != wantDays {
-		t.Errorf("this-month range produced %d days, want %d", len(month.Days), wantDays)
+	month := buildDashData(d, 1)
+	if len(month.Days) != 30 {
+		t.Errorf("30-day range produced %d days, want 30", len(month.Days))
 	}
 }
 
