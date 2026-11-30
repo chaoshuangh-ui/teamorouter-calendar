@@ -300,23 +300,24 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 }
 
 func (w *calendarWidget) paintDashLegend(p gui.Painter, d dashData) {
-	// Three service legends in one row, anchored to the chart's right edge.
+	// Two rows: the long service names need more than 60px each, so packing
+	// three into one line made TeamoRouter and Codex run together.
 	for i, s := range d.Services {
 		if i >= 3 {
 			break
 		}
-		x := 196 + float32(i)*60
-		y := dashTitleY + 2
+		x := 210 + float32(i%2)*90
+		y := dashTitleY + float32(i/2)*18
 		p.FillRect(geometry.Rect(x, y+5, 7, 7), s.Color)
-		text(p, s.Name, x+11, y, 50, 16, 7.5,
+		text(p, s.Name, x+11, y, 66, 16, 7.5,
 			typography.FontWeightMedium, graphics.RGB(166, 176, 196), typography.TextAlignBegin)
 	}
 }
 
 func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 	px, py, pw, ph := dashChartX, dashChartY, dashChartW, dashChartH
-	p.FillRoundRect(geometry.Rect(px, py, pw, ph), 10, graphics.RGB(238, 241, 246))
-	p.DrawRoundRect(geometry.Rect(px, py, pw, ph), 10, 1, graphics.RGB(214, 220, 230))
+	p.FillRoundRect(geometry.Rect(px, py, pw, ph), 10, graphics.RGB(12, 14, 20))
+	p.DrawRoundRect(geometry.Rect(px, py, pw, ph), 10, 1, graphics.RGB(52, 60, 80))
 
 	left := px + dashPlotLeftPad
 	right := px + pw - dashPlotRightPad
@@ -325,20 +326,20 @@ func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 	plotW := right - left
 	plotH := bottom - top
 
-	// Fine light-grey dot grid across the whole plot area.
+	// Subtle dot grid and guide lines tuned for the near-black background.
 	for gy := top; gy <= bottom; gy += 10 {
 		for gx := left; gx <= right; gx += 10 {
-			p.FillRect(geometry.Rect(gx, gy, 1.2, 1.2), graphics.RGB(202, 208, 218))
+			p.FillRect(geometry.Rect(gx, gy, 1.2, 1.2), graphics.RGB(48, 55, 72))
 		}
 	}
 
 	// Y ticks: 0, 25%, 50%, 75%, 100% of the chosen ceiling.
 	for i := 0; i <= 4; i++ {
 		y := bottom - plotH*float32(i)/4
-		p.DrawLine(geometry.Point{X: left, Y: y}, geometry.Point{X: right, Y: y}, 1, graphics.RGB(212, 218, 228))
+		p.DrawLine(geometry.Point{X: left, Y: y}, geometry.Point{X: right, Y: y}, 1, graphics.RGB(44, 51, 68))
 		label := dashAxisLabel(int64(float64(d.YMax) * float64(i) / 4))
 		text(p, label, px+2, y-6, dashPlotLeftPad-5, 12, 7.5,
-			typography.FontWeightRegular, graphics.RGB(108, 118, 134), typography.TextAlignEnd)
+			typography.FontWeightRegular, graphics.RGB(146, 156, 178), typography.TextAlignEnd)
 	}
 
 	n := len(d.Days)
@@ -361,7 +362,7 @@ func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 
 		if w.hover == hitDashBarMin+i {
 			p.FillRect(geometry.Rect(cx-colW/2, top, colW, plotH),
-				graphics.RGB(226, 231, 239))
+				graphics.RGB(30, 36, 50))
 		}
 		if day.Total <= 0 || d.YMax <= 0 {
 			continue
@@ -447,7 +448,7 @@ func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 		}
 		cx := left + colW*(float32(i)+0.5)
 		text(p, label, cx-colW/2, bottom+3, colW, 13, 7.5,
-			typography.FontWeightRegular, graphics.RGB(108, 118, 134), typography.TextAlignCenter)
+			typography.FontWeightRegular, graphics.RGB(146, 156, 178), typography.TextAlignCenter)
 	}
 
 	w.paintDashTooltip(p, d)
@@ -474,7 +475,7 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		px = dashChartX + 8
 	}
 	p.FillRoundRect(geometry.Rect(px, py, tw, th), 7, graphics.RGB(24, 28, 38))
-	p.DrawRoundRect(geometry.Rect(px, py, tw, th), 7, 1, graphics.RGB(64, 72, 92))
+	p.DrawRoundRect(geometry.Rect(px, py, tw, th), 7, 1, graphics.RGB(86, 96, 120))
 	text(p, day.Key, px+9, py+5, tw-18, 13, 9,
 		typography.FontWeightSemibold, graphics.RGB(232, 238, 248), typography.TextAlignBegin)
 	text(p, "总计 "+formatTokens(day.Total), px+9, py+19, tw-18, 13, 9,
