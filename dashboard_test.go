@@ -40,33 +40,43 @@ func TestDashNiceMax(t *testing.T) {
 func TestBuildDashData(t *testing.T) {
 	today := time.Now().In(time.Local)
 	dayKey := func(offset int) string { return today.AddDate(0, 0, -offset).Format("2006-01-02") }
-	d := &AppData{Months: []MonthData{{Days: []DayData{
-		{
-			Key: dayKey(0), Day: today.Day(), In: 100, Out: 200, CacheRead: 300, CacheWrite: 400,
-			Models: []ModelUsage{
-				{Name: "Claude Opus 5.5", Tokens: 600},
-				{Name: "GPT 6.1 Sol", Tokens: 400},
+	d := &AppData{ServiceDays: map[string]*ServiceDay{
+		dayKey(0): {
+			Teamo: ServiceUsage{
+				In: 100, Out: 200, CacheRead: 300, CacheWrite: 400,
+				Models: []ModelUsage{{Name: "Claude Opus 5.5", Tokens: 1000}},
+			},
+			Codex: ServiceUsage{
+				In: 50, Out: 100, CacheRead: 150,
+				Models: []ModelUsage{{Name: "Codex", Tokens: 300}},
+			},
+			Anti: ServiceUsage{
+				In: 25, Out: 50, CacheRead: 75,
+				Models: []ModelUsage{{Name: "Gemini 3.8 Flash", Tokens: 150}},
 			},
 		},
-		{
-			Key: dayKey(1), In: 10, Out: 20, CacheRead: 30, CacheWrite: 40,
-			Models: []ModelUsage{{Name: "Gemini 3.8 Flash", Tokens: 100}},
+		dayKey(1): {
+			Teamo: ServiceUsage{In: 10, Out: 20, CacheRead: 30, CacheWrite: 40},
+			Anti:  ServiceUsage{In: 5, Out: 10, CacheRead: 15},
 		},
-	}}}}
+	}}
 
 	got := buildDashData(d, 0) // last 7 days
 	if len(got.Days) != 7 {
 		t.Fatalf("7-day range produced %d days, want 7", len(got.Days))
 	}
-	if got.In != 110 || got.Out != 220 || got.CacheRead != 330 || got.CacheWrite != 440 {
-		t.Errorf("totals = (%d,%d,%d,%d), want (110,220,330,440)",
+	if got.In != 190 || got.Out != 380 || got.CacheRead != 570 || got.CacheWrite != 440 {
+		t.Errorf("totals = (%d,%d,%d,%d), want (190,380,570,440)",
 			got.In, got.Out, got.CacheRead, got.CacheWrite)
 	}
-	if len(got.Families) != 3 {
-		t.Errorf("families = %d, want 3; got %+v", len(got.Families), got.Families)
+	if len(got.Services) != 3 {
+		t.Errorf("services = %d, want 3; got %+v", len(got.Services), got.Services)
 	}
-	if got.MaxDaily != 1000 || got.YMax != 10_000_000 {
-		t.Errorf("MaxDaily=%d YMax=%d, want 1000 / 10M", got.MaxDaily, got.YMax)
+	if len(got.Days[6].Services) != 3 || got.Days[6].Total != 1450 {
+		t.Errorf("today split=%v total=%d, want 3 services / 1450", got.Days[6].Services, got.Days[6].Total)
+	}
+	if got.MaxDaily != 1450 || got.YMax != 10_000_000 {
+		t.Errorf("MaxDaily=%d YMax=%d, want 1450 / 10M", got.MaxDaily, got.YMax)
 	}
 	if got.Days[0].Key != dayKey(6) || got.Days[6].Key != dayKey(0) {
 		t.Errorf("range endpoints = %s..%s, want %s..%s",
@@ -76,6 +86,21 @@ func TestBuildDashData(t *testing.T) {
 	month := buildDashData(d, 1)
 	if len(month.Days) != 30 {
 		t.Errorf("30-day range produced %d days, want 30", len(month.Days))
+	}
+}
+
+func TestMergeServiceUsage(t *testing.T) {
+	var u ServiceUsage
+	mergeServiceUsage(&u, ServiceUsage{
+		In: 10, Out: 20,
+		Models: []ModelUsage{{Name: "Codex", Tokens: 30}},
+	})
+	mergeServiceUsage(&u, ServiceUsage{
+		In: 5, Out: 7,
+		Models: []ModelUsage{{Name: "Codex", Tokens: 12}},
+	})
+	if u.Total() != 42 || len(u.Models) != 1 || u.Models[0].Tokens != 42 {
+		t.Errorf("merged = %+v models=%+v, want total 42 in one Codex row", u, u.Models)
 	}
 }
 

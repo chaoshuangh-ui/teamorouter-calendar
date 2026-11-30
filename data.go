@@ -67,16 +67,41 @@ type MonthData struct {
 	Days         []DayData // index 0 == day 1
 }
 
+// ServiceUsage is one service's token contribution on a single day. All token
+// components are additive: cache reads are not part of In, and reasoning is
+// kept separate so a stacked bar can never double-count tokens.
+type ServiceUsage struct {
+	In         int64
+	Out        int64
+	CacheRead  int64
+	CacheWrite int64
+	Reasoning  int64
+	Models     []ModelUsage
+}
+
+// Total returns the additive token total for the service/day.
+func (s ServiceUsage) Total() int64 {
+	return s.In + s.Out + s.CacheRead + s.CacheWrite + s.Reasoning
+}
+
+// ServiceDay holds the three services that can contribute tokens to one day.
+type ServiceDay struct {
+	Teamo ServiceUsage
+	Codex ServiceUsage
+	Anti  ServiceUsage
+}
+
 // AppData is everything the UI needs.
 type AppData struct {
-	Months    []MonthData
-	MaxCost   float64
-	Balance   string
-	Codex     *CodexUsage         // current Codex quota snapshot
-	Anti      *AntiQuota          // current Antigravity quota snapshot
-	QuotaDays map[string]DayQuota // recorded daily usage, keyed by YYYY-MM-DD
-	TodayKey  string
-	Updated   time.Time
+	Months      []MonthData
+	MaxCost     float64
+	Balance     string
+	Codex       *CodexUsage         // current Codex quota snapshot
+	Anti        *AntiQuota          // current Antigravity quota snapshot
+	QuotaDays   map[string]DayQuota // recorded daily usage, keyed by YYYY-MM-DD
+	ServiceDays map[string]*ServiceDay
+	TodayKey    string
+	Updated     time.Time
 }
 
 var tokenFields = []string{
@@ -235,6 +260,7 @@ func loadData() (*AppData, error) {
 		out        int64
 		cacheRead  int64
 		cacheWrite int64
+		reasoning  int64
 		count      int
 		models     []ModelUsage
 	}
@@ -251,6 +277,7 @@ func loadData() (*AppData, error) {
 		d.out += v.out
 		d.cacheRead += v.cacheRead
 		d.cacheWrite += v.cacheWrite
+		d.reasoning += v.reasoning
 		d.count += v.count
 		d.models = append(d.models, ModelUsage{
 			Name: k.model, Cost: v.cost, Tokens: v.tokens,
@@ -299,6 +326,38 @@ func loadData() (*AppData, error) {
 			}
 		}
 		data.Months = append(data.Months, mo)
+	}
+
+	// Token usage for the chart is collected per service. TeamoRouter comes
+	// from the SQLite rows above; Codex and Antigravity are read from their
+	// own local stores and never mixed into the TeamoRouter aggregates.
+	data.ServiceDays = make(map[string]*ServiceDay)
+	for key, d := range byDay {
+		sd := data.ServiceDays[key]
+		if sd == nil {
+			sd = &ServiceDay{}
+			data.ServiceDays[key] = sd
+		}
+		sd.Teamo = ServiceUsage{
+			In: d.in, Out: d.out, CacheRead: d.cacheRead,
+			CacheWrite: d.cacheWrite, Reasoning: d.reasoning, Models: d.models,
+		}
+	}
+	for key, u := range loadCodexDaily() {
+		sd := data.ServiceDays[key]
+		if sd == nil {
+			sd = &ServiceDay{}
+			data.ServiceDays[key] = sd
+		}
+		sd.Codex = u
+	}
+	for key, u := range loadAntiDaily() {
+		sd := data.ServiceDays[key]
+		if sd == nil {
+			sd = &ServiceDay{}
+			data.ServiceDays[key] = sd
+		}
+		sd.Anti = u
 	}
 
 	data.Balance = fetchBalance()

@@ -44,9 +44,18 @@ const (
 // requested presets remain; index 1 (last 30 days) is the default.
 var dashRangeNames = [2]string{"近 7 天", "近 30 天"}
 
-var dashFamilyOrder = []string{"Claude", "GPT", "Gemini", "Kimi", "DeepSeek", "Other"}
+// The stacked bars are split by service so each day's three contributions are
+// directly visible. Model-family details move to the click tooltip.
+var dashServiceOrder = []string{"TeamoRouter", "Codex", "Antigravity"}
 
-var dashFamilyColors = map[string]graphics.Color{
+var dashServiceColors = map[string]graphics.Color{
+	"TeamoRouter": graphics.RGB(198, 104, 72), // terracotta
+	"Codex":       graphics.RGB(32, 150, 150), // teal
+	"Antigravity": graphics.RGB(48, 130, 246), // bright blue
+}
+
+// Model-family colours are only used inside the click tooltip now.
+var dashModelColors = map[string]graphics.Color{
 	"Claude":   graphics.RGB(198, 104, 72),
 	"GPT":      graphics.RGB(58, 62, 72),
 	"Gemini":   graphics.RGB(48, 130, 246),
@@ -89,7 +98,7 @@ func dashNiceMax(v int64) int64 {
 	return ((v + 499_999_999) / 500_000_000) * 500_000_000
 }
 
-type dashFamily struct {
+type dashService struct {
 	Name  string
 	Color graphics.Color
 	Total int64
@@ -100,7 +109,7 @@ type dashDay struct {
 	Label                          string
 	In, Out, CacheRead, CacheWrite int64
 	Total                          int64
-	Families                       map[string]int64
+	Services                       map[string]ServiceUsage
 }
 
 type dashData struct {
@@ -109,7 +118,7 @@ type dashData struct {
 	In, Out, CacheRead, CacheWrite int64
 	MaxDaily                       int64
 	YMax                           int64
-	Families                       []dashFamily
+	Services                       []dashService
 	PeakDate                       string
 	AvgDaily                       int64
 }
@@ -140,18 +149,44 @@ func buildDashData(d *AppData, idx int) dashData {
 		}
 	}
 
-	familyTotals := map[string]int64{}
+	serviceTotals := map[string]int64{}
+	var dailySum int64
 	for day := dashStart(today, idx); !day.After(today); day = day.AddDate(0, 0, 1) {
 		key := day.Format("2006-01-02")
-		row := dashDay{Key: key, Label: day.Format("01-02"), Families: map[string]int64{}}
-		if dd := byKey[key]; dd != nil {
-			row.In, row.Out = dd.In, dd.Out
-			row.CacheRead, row.CacheWrite = dd.CacheRead, dd.CacheWrite
-			row.Total = dd.In + dd.Out + dd.CacheRead + dd.CacheWrite + dd.ReasoningTotal()
-			for _, mo := range dd.Models {
-				f := modelFamily(mo.Name)
-				row.Families[f] += mo.Tokens
-				familyTotals[f] += mo.Tokens
+		row := dashDay{Key: key, Label: day.Format("01-02"), Services: map[string]ServiceUsage{}}
+		if sd := d.ServiceDays[key]; sd != nil {
+			perService := []struct {
+				name string
+				u    ServiceUsage
+			}{
+				{"TeamoRouter", sd.Teamo},
+				{"Codex", sd.Codex},
+				{"Antigravity", sd.Anti},
+			}
+			for _, svc := range perService {
+				if svc.u.Total() <= 0 {
+					continue
+				}
+				row.Services[svc.name] = svc.u
+				row.In += svc.u.In
+				row.Out += svc.u.Out
+				row.CacheRead += svc.u.CacheRead
+				row.CacheWrite += svc.u.CacheWrite
+				row.Total += svc.u.Total()
+				serviceTotals[svc.name] += svc.u.Total()
+			}
+		} else if dd := byKey[key]; dd != nil {
+			// Fallback for callers that only supply monthly aggregates.
+			u := ServiceUsage{
+				In: dd.In, Out: dd.Out, CacheRead: dd.CacheRead,
+				CacheWrite: dd.CacheWrite, Reasoning: dd.ReasoningTotal(), Models: dd.Models,
+			}
+			if u.Total() > 0 {
+				row.Services["TeamoRouter"] = u
+				row.In, row.Out = u.In, u.Out
+				row.CacheRead, row.CacheWrite = u.CacheRead, u.CacheWrite
+				row.Total = u.Total()
+				serviceTotals["TeamoRouter"] += u.Total()
 			}
 		}
 		out.Days = append(out.Days, row)
@@ -159,6 +194,7 @@ func buildDashData(d *AppData, idx int) dashData {
 		out.Out += row.Out
 		out.CacheRead += row.CacheRead
 		out.CacheWrite += row.CacheWrite
+		dailySum += row.Total
 		if row.Total > out.MaxDaily {
 			out.MaxDaily = row.Total
 			out.PeakDate = row.Label
@@ -167,16 +203,16 @@ func buildDashData(d *AppData, idx int) dashData {
 
 	out.YMax = dashNiceMax(out.MaxDaily)
 	if n := len(out.Days); n > 0 {
-		out.AvgDaily = (out.In + out.Out + out.CacheRead + out.CacheWrite) / int64(n)
+		out.AvgDaily = dailySum / int64(n)
 	}
-	for _, name := range dashFamilyOrder {
-		if v := familyTotals[name]; v > 0 {
-			out.Families = append(out.Families, dashFamily{Name: name, Color: dashFamilyColors[name], Total: v})
+	for _, name := range dashServiceOrder {
+		if v := serviceTotals[name]; v > 0 {
+			out.Services = append(out.Services, dashService{Name: name, Color: dashServiceColors[name], Total: v})
 		}
 	}
-	if len(out.Families) == 0 {
-		for _, name := range dashFamilyOrder[:5] {
-			out.Families = append(out.Families, dashFamily{Name: name, Color: dashFamilyColors[name]})
+	if len(out.Services) == 0 {
+		for _, name := range dashServiceOrder {
+			out.Services = append(out.Services, dashService{Name: name, Color: dashServiceColors[name]})
 		}
 	}
 	return out
@@ -251,11 +287,11 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 	text(p, "‹  ›", dashRangeX+dashRangeW-40, dashRangeY, 30, dashRangeH, 12,
 		typography.FontWeightSemibold, graphics.RGB(139, 124, 255), typography.TextAlignCenter)
 
-	// Chart heading and legend. Four token totals still feed the chart and its
-	// hover tooltip, just without separate headline cards.
+	// Chart heading and legend. Bars are split by service; model families are
+	// available in the click tooltip.
 	text(p, "TOKEN 用量", dashLeft, dashTitleY, 170, 18, 13,
 		typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
-	text(p, "按模型拆分的每日 token 用量", dashLeft, dashSubtitleY, 170, 14, 8,
+	text(p, "按服务拆分的每日 token 用量", dashLeft, dashSubtitleY, 180, 14, 8,
 		typography.FontWeightRegular, graphics.RGB(126, 136, 158), typography.TextAlignBegin)
 	w.paintDashLegend(p, d)
 
@@ -264,17 +300,15 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 }
 
 func (w *calendarWidget) paintDashLegend(p gui.Painter, d dashData) {
-	// Up to three legends per row, anchored to the chart's right edge.
-	perRow := 3
-	for i, f := range d.Families {
-		if i >= 6 {
+	// Three service legends in one row, anchored to the chart's right edge.
+	for i, s := range d.Services {
+		if i >= 3 {
 			break
 		}
-		col, row := i%perRow, i/perRow
-		x := 200 + float32(col)*60
-		y := dashTitleY + float32(row)*17
-		p.FillRect(geometry.Rect(x, y+5, 7, 7), f.Color)
-		text(p, f.Name, x+11, y, 48, 16, 8,
+		x := 196 + float32(i)*60
+		y := dashTitleY + 2
+		p.FillRect(geometry.Rect(x, y+5, 7, 7), s.Color)
+		text(p, s.Name, x+11, y, 50, 16, 7.5,
 			typography.FontWeightMedium, graphics.RGB(166, 176, 196), typography.TextAlignBegin)
 	}
 }
@@ -340,32 +374,61 @@ func (w *calendarWidget) paintDashChart(p gui.Painter, d dashData) {
 			dots = 1
 		}
 
-		// Cumulative tokens by legend group decide each dot's colour.
-		type seg struct {
-			end   float64
-			color graphics.Color
-		}
-		segs := make([]seg, 0, len(dashFamilyOrder))
-		var acc int64
-		for _, name := range dashFamilyOrder {
-			v := day.Families[name]
-			if v <= 0 {
+		// Allocate dots per service from the bottom up. Every service with a
+		// nonzero token count gets at least one dot, so a small TeamoRouter
+		// contribution stays visible next to much larger Codex/Antigravity
+		// totals instead of disappearing through rounding.
+		counts := make(map[string]int, len(dashServiceOrder))
+		allocated := 0
+		for _, name := range dashServiceOrder {
+			u, ok := day.Services[name]
+			if !ok || u.Total() <= 0 {
 				continue
 			}
-			acc += v
-			segs = append(segs, seg{end: float64(acc), color: dashFamilyColors[name]})
+			c := int(math.Round(float64(u.Total()) / float64(day.Total) * float64(dots)))
+			if c < 1 {
+				c = 1
+			}
+			counts[name] = c
+			allocated += c
 		}
-		for r := 0; r < dots; r++ {
-			v := float64(r+1) / float64(rows) * float64(d.YMax)
-			col := segs[len(segs)-1].color
-			for _, s := range segs {
-				if v <= s.end {
-					col = s.color
-					break
+		if len(counts) == 0 {
+			continue
+		}
+		for allocated > dots {
+			pick := ""
+			for _, name := range dashServiceOrder {
+				if counts[name] > 1 && (pick == "" || counts[name] > counts[pick]) {
+					pick = name
 				}
 			}
-			y := bottom - float32(r+1)*dashDotPitch + 1
-			p.FillRect(geometry.Rect(cx-dot/2, y, dot, dot), col)
+			if pick == "" {
+				break
+			}
+			counts[pick]--
+			allocated--
+		}
+		for allocated < dots {
+			pick := ""
+			best := int64(-1)
+			for _, name := range dashServiceOrder {
+				if v := day.Services[name].Total(); counts[name] > 0 && v > best {
+					pick, best = name, v
+				}
+			}
+			if pick == "" {
+				break
+			}
+			counts[pick]++
+			allocated++
+		}
+		r := 0
+		for _, name := range dashServiceOrder {
+			for i := 0; i < counts[name] && r < dots; i++ {
+				y := bottom - float32(r+1)*dashDotPitch + 1
+				p.FillRect(geometry.Rect(cx-dot/2, y, dot, dot), dashServiceColors[name])
+				r++
+			}
 		}
 	}
 
@@ -401,9 +464,9 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		return
 	}
 	day := d.Days[idx]
-	const tw, th float32 = 148, 64
+	const tw, th float32 = 164, 124
 	px := dashChartX + dashPlotLeftPad + float32(idx)*(dashChartW-dashPlotLeftPad-dashPlotRightPad)/float32(len(d.Days)) + 8
-	py := dashChartY + 34
+	py := dashChartY + 28
 	if px+tw > dashChartX+dashChartW-8 {
 		px -= tw + 16
 	}
@@ -416,10 +479,36 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		typography.FontWeightSemibold, graphics.RGB(232, 238, 248), typography.TextAlignBegin)
 	text(p, "总计 "+formatTokens(day.Total), px+9, py+19, tw-18, 13, 9,
 		typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
-	// Top two contributing groups.
-	pairs := make([]dashPair, 0, len(dashFamilyOrder))
-	for _, name := range dashFamilyOrder {
-		if v := day.Families[name]; v > 0 {
+
+	// Service split first, then the model families behind those tokens.
+	row := float32(35)
+	for _, name := range dashServiceOrder {
+		u, ok := day.Services[name]
+		if !ok || u.Total() <= 0 {
+			continue
+		}
+		p.FillRect(geometry.Rect(px+10, row+3, 6, 6), dashServiceColors[name])
+		text(p, name, px+21, row, 74, 12, 8,
+			typography.FontWeightRegular, graphics.RGB(186, 196, 214), typography.TextAlignBegin)
+		text(p, formatTokens(u.Total()), px+96, row, tw-104, 12, 8,
+			typography.FontWeightMedium, graphics.RGB(232, 238, 248), typography.TextAlignEnd)
+		row += 13
+	}
+
+	p.DrawLine(geometry.Point{X: px + 9, Y: py + 77}, geometry.Point{X: px + tw - 9, Y: py + 77},
+		1, graphics.RGB(64, 72, 92))
+	text(p, "模型", px+9, py+79, tw-18, 12, 8,
+		typography.FontWeightMedium, graphics.RGB(146, 156, 178), typography.TextAlignBegin)
+
+	families := map[string]int64{}
+	for _, u := range day.Services {
+		for _, mo := range u.Models {
+			families[modelFamily(mo.Name)] += mo.Tokens
+		}
+	}
+	pairs := make([]dashPair, 0, len(families))
+	for name, v := range families {
+		if v > 0 {
 			pairs = append(pairs, dashPair{name, v})
 		}
 	}
@@ -428,9 +517,9 @@ func (w *calendarWidget) paintDashTooltip(p gui.Painter, d dashData) {
 		if i >= 2 {
 			break
 		}
-		y := py + 36 + float32(i)*13
-		p.FillRect(geometry.Rect(px+10, y+3, 6, 6), dashFamilyColors[pr.name])
-		text(p, pr.name, px+21, y, 60, 12, 8,
+		y := py + 94 + float32(i)*13
+		p.FillRect(geometry.Rect(px+10, y+3, 6, 6), dashModelColors[pr.name])
+		text(p, pr.name, px+21, y, 64, 12, 8,
 			typography.FontWeightRegular, graphics.RGB(186, 196, 214), typography.TextAlignBegin)
 		text(p, formatTokens(pr.v), px+88, y, tw-96, 12, 8,
 			typography.FontWeightMedium, graphics.RGB(232, 238, 248), typography.TextAlignEnd)
