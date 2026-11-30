@@ -271,7 +271,7 @@ func (w *calendarWidget) paintTabs(p gui.Painter) {
 		label string
 		page  int
 	}{
-		{tabCalX, "CAL", 0},
+		{tabCalX, "API", 0},
 		{tabPanelX, "PNL", 1},
 	} {
 		active := m.page == b.page

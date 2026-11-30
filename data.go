@@ -31,21 +31,30 @@ var (
 
 // ModelUsage is one model's contribution to a single day.
 type ModelUsage struct {
-	Name   string
-	Cost   float64
-	Tokens int64
-	Count  int
+	Name       string
+	Cost       float64
+	Tokens     int64
+	In         int64 // tokens_input
+	Out        int64 // tokens_output
+	CacheRead  int64 // tokens_cache_read
+	CacheWrite int64 // tokens_cache_write
+	Reasoning  int64 // tokens_reasoning
+	Count      int
 }
 
 // DayData is the aggregate for one calendar day.
 type DayData struct {
-	Key     string // YYYY-MM-DD
-	Day     int
-	Cost    float64
-	Tokens  int64
-	Count   int
-	Models  []ModelUsage // sorted by cost desc
-	IsToday bool
+	Key        string // YYYY-MM-DD
+	Day        int
+	Cost       float64
+	Tokens     int64
+	In         int64
+	Out        int64
+	CacheRead  int64
+	CacheWrite int64
+	Count      int
+	Models     []ModelUsage // sorted by cost desc
+	IsToday    bool
 }
 
 // MonthData is one month page.
@@ -102,6 +111,8 @@ func shortModel(id string) string {
 		return "Gemini 3.8 Flash"
 	case strings.Contains(m, "gemini-3.5"):
 		return "Gemini 3.5 Flash Lite"
+	case strings.Contains(m, "kimi") || strings.Contains(m, "moonshot"):
+		return "Kimi"
 	case strings.Contains(m, "gpt"):
 		return "GPT"
 	case strings.Contains(m, "gemini"):
@@ -119,9 +130,14 @@ type rawKey struct {
 }
 
 type rawVal struct {
-	cost   float64
-	tokens int64
-	count  int
+	cost       float64
+	tokens     int64
+	in         int64
+	out        int64
+	cacheRead  int64
+	cacheWrite int64
+	reasoning  int64
+	count      int
 }
 
 // loadData reads the local opencode database and the live balance, then builds
@@ -186,8 +202,22 @@ func loadData() (*AppData, error) {
 			v.cost += cost.Float64
 		}
 		for i := range tok {
-			if tok[i].Valid {
-				v.tokens += tok[i].Int64
+			if !tok[i].Valid {
+				continue
+			}
+			n := tok[i].Int64
+			v.tokens += n
+			switch tokenFields[i] {
+			case "tokens_input":
+				v.in += n
+			case "tokens_output":
+				v.out += n
+			case "tokens_cache_read":
+				v.cacheRead += n
+			case "tokens_cache_write":
+				v.cacheWrite += n
+			case "tokens_reasoning":
+				v.reasoning += n
 			}
 		}
 		v.count++
@@ -199,10 +229,14 @@ func loadData() (*AppData, error) {
 	// Index aggregates by day once: the old loop scanned every (model, day)
 	// pair for every calendar cell.
 	type dayAgg struct {
-		cost   float64
-		tokens int64
-		count  int
-		models []ModelUsage
+		cost       float64
+		tokens     int64
+		in         int64
+		out        int64
+		cacheRead  int64
+		cacheWrite int64
+		count      int
+		models     []ModelUsage
 	}
 	byDay := map[string]*dayAgg{}
 	for k, v := range agg {
@@ -213,9 +247,15 @@ func loadData() (*AppData, error) {
 		}
 		d.cost += v.cost
 		d.tokens += v.tokens
+		d.in += v.in
+		d.out += v.out
+		d.cacheRead += v.cacheRead
+		d.cacheWrite += v.cacheWrite
 		d.count += v.count
 		d.models = append(d.models, ModelUsage{
-			Name: k.model, Cost: v.cost, Tokens: v.tokens, Count: v.count,
+			Name: k.model, Cost: v.cost, Tokens: v.tokens,
+			In: v.in, Out: v.out, CacheRead: v.cacheRead,
+			CacheWrite: v.cacheWrite, Reasoning: v.reasoning, Count: v.count,
 		})
 	}
 	for _, d := range byDay {
@@ -246,6 +286,10 @@ func loadData() (*AppData, error) {
 			if a := byDay[key]; a != nil {
 				dd.Cost = a.cost
 				dd.Tokens = a.tokens
+				dd.In = a.in
+				dd.Out = a.out
+				dd.CacheRead = a.cacheRead
+				dd.CacheWrite = a.cacheWrite
 				dd.Count = a.count
 				dd.Models = a.models
 			}

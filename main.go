@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	model := &appModel{selected: -1}
+	model := &appModel{selected: -1, dashRange: 1}
 	s := loadSettings()
 	model.locked = s.Locked
 	model.winX, model.winY = s.X, s.Y

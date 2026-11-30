@@ -77,19 +77,20 @@ const (
 
 // appModel is the shared, mutable state. GUI callbacks are the only writers.
 type appModel struct {
-	data     *AppData
-	monthIdx int  // 0 = current month, larger = older
-	selected int  // -1 = no popup, otherwise day index in current month
-	locked   bool // when true, the window cannot be dragged
-	winX     int  // saved window position (screen coordinates), -1 = default
-	winY     int
-	widget   *calendarWidget
-	hwnd     winapi.HWND
-	page     int     // 0 = calendar, 1 = daily panel
-	zoom     float32 // uniform content zoom, 1 = 100%
-	panel    *panelState
-	tracker  *workTracker
-	app      ui.App
+	data      *AppData
+	monthIdx  int  // 0 = current month, larger = older
+	selected  int  // -1 = no popup, otherwise day index in current month
+	locked    bool // when true, the window cannot be dragged
+	winX      int  // saved window position (screen coordinates), -1 = default
+	winY      int
+	widget    *calendarWidget
+	hwnd      winapi.HWND
+	page      int     // 0 = token dashboard, 1 = daily panel
+	dashRange int     // 0..3 = last 7/15/30 days, this month
+	zoom      float32 // uniform content zoom, 1 = 100%
+	panel     *panelState
+	tracker   *workTracker
+	app       ui.App
 
 	trackerStop chan struct{}
 	trackerDone chan struct{}
@@ -210,35 +211,13 @@ func (m *appModel) hitTest(widgetPos geometry.Point, popupOpen bool) int {
 	if pointInRect(dp, zoomLabelX, zoomLabelY, zoomLabelW, zoomLabelH) {
 		return hitZoomReset
 	}
-	if pointInCircle(dp, navPrevX, navY, navR) {
-		return hitPrev
-	}
-	if pointInCircle(dp, navNextX, navY, navR) {
-		return hitNext
-	}
 	if m.page == 1 {
 		if pointInRect(dp, todoInputX, todoInputY, todoInputW, todoInputH+4) {
 			return hitTodoInput
 		}
 		return w.panelHitTest(dp)
 	}
-	mo := m.curMonth()
-	if mo == nil {
-		return hitNone
-	}
-	for idx := 0; idx < mo.NumDays; idx++ {
-		col := (mo.FirstWeekday + idx) % gridCols
-		row := (mo.FirstWeekday + idx) / gridCols
-		if row >= gridRows {
-			break
-		}
-		x := contentX + float32(col)*(cellW+gapX)
-		y := gridY + float32(row)*(cellH+gapY)
-		if pointInRect(dp, x, y, cellW, cellH) {
-			return hitDayMin + idx
-		}
-	}
-	return hitNone
+	return dashHitTest(w, dp)
 }
 
 // ---- declarative view ----
@@ -254,7 +233,7 @@ func newCalendarView(m *appModel) *calendarView {
 }
 
 func (v *calendarView) Mount(ui.BuildContext) gui.Widget {
-	w := &calendarWidget{model: v.model, workTipIdx: -1, scaleK: shrink}
+	w := &calendarWidget{model: v.model, workTipIdx: -1, dashTip: -1, scaleK: shrink}
 
 	w.click = gui.NewClickEventController()
 	w.click.ConnectPressed(func(_ gui.EventContext, info gui.ClickInfo) {
@@ -309,6 +288,7 @@ func (v *calendarView) Mount(ui.BuildContext) gui.Widget {
 		popupOpen := m.selected >= 0
 		// Any click other than a chart point dismisses a pinned tooltip.
 		w.workTipIdx = -1
+		w.dashTip = -1
 		switch a := m.hitTest(info.Position, popupOpen); {
 		case a == hitTabCal:
 			m.page = 0
@@ -361,6 +341,10 @@ func (v *calendarView) Mount(ui.BuildContext) gui.Widget {
 			w.setZoom(m.zoom + 0.1)
 		case a == hitZoomReset:
 			w.setZoom(1)
+		case a == hitDashRange:
+			m.dashRange = (m.dashRange + 1) % len(dashRangeNames)
+		case a >= hitDashBarMin:
+			w.dashTip = a - hitDashBarMin
 		case a >= hitDayMin:
 			m.selected = a - hitDayMin
 		}
@@ -427,6 +411,9 @@ type calendarWidget struct {
 	workDays    [workPointCount]int64          // seconds behind each point
 	workBuckets map[string][]int64             // per-day two-hour work buckets
 	workTipIdx  int                            // pinned work tooltip, -1 = none
+
+	dashBars []geometry.Rectangle // dashboard column hit areas in design space
+	dashTip  int                  // pinned dashboard tooltip, -1 = none
 }
 
 func (w *calendarWidget) Measure(c layout.Constraint) layout.Measurement {
@@ -635,18 +622,13 @@ func (w *calendarWidget) Paint(p gui.Painter) {
 	}
 
 	if m.data == nil {
-		text(p, "LOADING USAGE...", contentX, 230, 320, 40, 14,
+		text(p, "LOADING TOKEN DATA...", contentX, 230, 320, 40, 14,
 			typography.FontWeightMedium, graphics.RGB(150, 158, 176), typography.TextAlignBegin)
 		return
 	}
 
-	w.paintHeader(p)
-	w.paintWeekdays(p)
-	w.paintGrid(p)
-	w.paintLegend(p)
-	if m.selected >= 0 {
-		w.paintPopup(p)
-	}
+	w.paintDashHeader(p)
+	w.paintDashboard(p)
 }
 
 func (w *calendarWidget) paintHeader(p gui.Painter) {
