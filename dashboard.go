@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"math"
-	"os"
 	"strings"
 	"time"
 
@@ -22,29 +21,23 @@ const (
 
 // ---- dashboard layout (design space) ----
 const (
-	dashKeyX, dashKeyY     float32 = 28, 98
-	dashKeyW, dashKeyH     float32 = 344, 26
-	dashRangeX, dashRangeY float32 = 28, 130
-	dashRangeW, dashRangeH float32 = 344, 26
+	dashLeft               float32 = 28
+	dashRangeX, dashRangeY float32 = 28, 98
+	dashRangeW, dashRangeH float32 = 344, 28
 
-	dashCardTop, dashCardH float32 = 164, 58
-	dashCardGap            float32 = 6
-	dashCardCount                  = 4
-	dashCardW                      = (344 - 3*dashCardGap) / dashCardCount
+	dashTitleY    float32 = 138
+	dashSubtitleY float32 = 158
 
-	dashTitleY    float32 = 230
-	dashSubtitleY float32 = 250
-
-	dashChartX, dashChartY float32 = 28, 276
-	dashChartW, dashChartH float32 = 344, 122
+	dashChartX, dashChartY float32 = 28, 178
+	dashChartW, dashChartH float32 = 344, 160
 	dashPlotLeftPad        float32 = 34
 	dashPlotRightPad       float32 = 10
 	dashPlotTopPad         float32 = 14
 	dashPlotBottomPad      float32 = 30
 	dashDotPitch           float32 = 6
 
-	dashQuotaX, dashQuotaY float32 = 28, 404
-	dashQuotaW, dashQuotaH float32 = 344, 58
+	dashQuotaX, dashQuotaY float32 = 28, 346
+	dashQuotaW, dashQuotaH float32 = 344, 142
 )
 
 // dashRangeNames are cycled by clicking the date-range pill. Index 1 (last 15
@@ -60,13 +53,6 @@ var dashFamilyColors = map[string]graphics.Color{
 	"Kimi":     graphics.RGB(142, 94, 214),
 	"DeepSeek": graphics.RGB(32, 150, 150),
 	"Other":    graphics.RGB(120, 128, 142),
-}
-
-var dashCardColors = [4]graphics.Color{
-	graphics.RGB(232, 150, 84),
-	graphics.RGB(96, 160, 240),
-	graphics.RGB(158, 124, 238),
-	graphics.RGB(72, 182, 160),
 }
 
 // modelFamily collapses the many concrete model names into the legend groups.
@@ -101,24 +87,6 @@ func dashNiceMax(v int64) int64 {
 		}
 	}
 	return ((v + 499_999_999) / 500_000_000) * 500_000_000
-}
-
-// maskedAPIKey never returns the full secret: only a short prefix and suffix
-// remain visible in the read-only filter box.
-func maskedAPIKey() string {
-	b, err := os.ReadFile(keyPath)
-	if err != nil {
-		return "未配置"
-	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
-		return "未配置"
-	}
-	r := []rune(s)
-	if len(r) <= 8 {
-		return "••••"
-	}
-	return string(r[:3]) + "••••••••" + string(r[len(r)-4:])
 }
 
 type dashFamily struct {
@@ -277,13 +245,8 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 	d := buildDashData(m.data, m.dashRange)
 	w.dashBars = w.dashBars[:0]
 
-	// Top filter bar: masked key + clickable date range.
-	p.FillRoundRect(geometry.Rect(dashKeyX, dashKeyY, dashKeyW, dashKeyH), 8, graphics.RGB(30, 35, 47))
-	text(p, "KEY", dashKeyX+10, dashKeyY, 30, dashKeyH, 8,
-		typography.FontWeightSemibold, graphics.RGB(126, 135, 155), typography.TextAlignBegin)
-	text(p, maskedAPIKey(), dashKeyX+44, dashKeyY, dashKeyW-56, dashKeyH, 10,
-		typography.FontWeightRegular, graphics.RGB(206, 214, 230), typography.TextAlignBegin)
-
+	// Clickable date range is the only filter left in the top bar; the API key
+	// box and the four metric cards were removed to give the quota strip room.
 	rangeBg := graphics.RGB(30, 35, 47)
 	if w.hover == hitDashRange {
 		rangeBg = graphics.RGB(46, 53, 71)
@@ -294,39 +257,16 @@ func (w *calendarWidget) paintDashboard(p gui.Painter) {
 	text(p, "‹  ›", dashRangeX+dashRangeW-40, dashRangeY, 30, dashRangeH, 12,
 		typography.FontWeightSemibold, graphics.RGB(139, 124, 255), typography.TextAlignCenter)
 
-	// Four headline metric cards.
-	cards := []struct {
-		label, cn string
-		value     int64
-	}{
-		{"PROMPT", "输入 Tokens", d.In},
-		{"COMPLETION", "输出 Tokens", d.Out},
-		{"CACHE READ", "缓存读取", d.CacheRead},
-		{"CACHE WRITE", "缓存写入", d.CacheWrite},
-	}
-	for i, c := range cards {
-		x := dashKeyX + float32(i)*(dashCardW+dashCardGap)
-		p.FillRoundRect(geometry.Rect(x, dashCardTop, dashCardW, dashCardH), 9, graphics.RGB(29, 34, 46))
-		p.DrawRoundRect(geometry.Rect(x, dashCardTop, dashCardW, dashCardH), 9, 1, graphics.RGB(48, 55, 73))
-		p.FillRect(geometry.Rect(x+8, dashCardTop+7, 14, 2), dashCardColors[i])
-		text(p, c.label, x+7, dashCardTop+10, dashCardW-14, 11, 7.5,
-			typography.FontWeightSemibold, graphics.RGB(140, 150, 172), typography.TextAlignBegin)
-		text(p, formatTokens(c.value), x+7, dashCardTop+23, dashCardW-14, 21, 17,
-			typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
-		text(p, c.cn, x+7, dashCardTop+44, dashCardW-14, 10, 7.5,
-			typography.FontWeightRegular, graphics.RGB(116, 126, 148), typography.TextAlignBegin)
-	}
-
-	// Chart heading and legend.
-	text(p, "TOKEN 用量", dashKeyX, dashTitleY, 170, 18, 13,
+	// Chart heading and legend. Four token totals still feed the chart and its
+	// hover tooltip, just without separate headline cards.
+	text(p, "TOKEN 用量", dashLeft, dashTitleY, 170, 18, 13,
 		typography.FontWeightBold, graphics.RGB(244, 246, 252), typography.TextAlignBegin)
-	text(p, "按模型拆分的每日 token 用量", dashKeyX, dashSubtitleY, 170, 14, 8,
+	text(p, "按模型拆分的每日 token 用量", dashLeft, dashSubtitleY, 170, 14, 8,
 		typography.FontWeightRegular, graphics.RGB(126, 136, 158), typography.TextAlignBegin)
 	w.paintDashLegend(p, d)
 
 	w.paintDashChart(p, d)
 	w.paintDashQuota(p)
-	w.paintDashFooter(p, d)
 }
 
 func (w *calendarWidget) paintDashLegend(p gui.Painter, d dashData) {
@@ -514,12 +454,4 @@ func sortPairs(ps []dashPair) {
 			ps[j], ps[j-1] = ps[j-1], ps[j]
 		}
 	}
-}
-
-func (w *calendarWidget) paintDashFooter(p gui.Painter, d dashData) {
-	summary := fmt.Sprintf("峰值 %s (%s)  ·  日均 %s", formatTokens(d.MaxDaily), d.PeakDate, formatTokens(d.AvgDaily))
-	text(p, summary, dashKeyX, 466, 344, 14, 8.5,
-		typography.FontWeightMedium, graphics.RGB(146, 156, 178), typography.TextAlignBegin)
-	text(p, "点击日期范围切换预设 · 点击柱体查看详情", dashKeyX, 484, 344, 12, 7.5,
-		typography.FontWeightRegular, graphics.RGB(100, 110, 132), typography.TextAlignBegin)
 }
