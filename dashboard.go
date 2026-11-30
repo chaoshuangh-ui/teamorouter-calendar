@@ -259,12 +259,21 @@ func dashHitTest(w *calendarWidget, dp geometry.Point) int {
 }
 
 func (w *calendarWidget) paintDashHeader(p gui.Painter) {
+	m := w.model
 	p.FillEllipse(geometry.Point{X: contentX + 4, Y: 34}, 3.5, 3.5, graphics.RGB(139, 124, 255))
 	text(p, "TEAMOROUTER", contentX+16, 24, 120, 20, 9,
 		typography.FontWeightSemibold, graphics.RGB(126, 135, 155), typography.TextAlignBegin)
 	w.paintTabs(p)
 	text(p, "TOKEN ANALYTICS", contentX, 44, 280, 32, 21,
 		typography.FontWeightSemibold, graphics.RGB(242, 244, 248), typography.TextAlignBegin)
+	if m.refreshing {
+		text(p, "刷新中...", 250, 48, 122, 18, 8,
+			typography.FontWeightMedium, graphics.RGB(168, 150, 255), typography.TextAlignEnd)
+	} else if !m.lastRefresh.IsZero() {
+		text(p, "更新 "+m.lastRefresh.Format("15:04:05"), 250, 48, 122, 18, 8,
+			typography.FontWeightRegular, graphics.RGB(110, 120, 142), typography.TextAlignEnd)
+	}
+	w.paintRefresh(p)
 	w.paintLock(p)
 	w.paintZoomControls(p)
 	p.DrawLine(geometry.Point{X: contentX, Y: 90}, geometry.Point{X: 372, Y: 90}, 1, graphics.RGBA(54, 60, 78, 255))

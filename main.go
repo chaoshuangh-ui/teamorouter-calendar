@@ -27,6 +27,7 @@ func main() {
 	}
 	model.panel = newPanelState()
 	refreshStop := make(chan struct{})
+	model.refreshStop = refreshStop
 
 	err := ui.Run("com.teamorouter.calendar", func(app ui.App) ui.RootView {
 		model.app = app
@@ -142,26 +143,7 @@ func main() {
 						continue
 					}
 					app.Post(func() {
-						newest := ""
-						if model.data != nil && len(model.data.Months) > 0 {
-							newest = model.data.Months[0].Key
-						}
-						model.data = d
-						// The newest page must stay the system's current month.
-						// Only drop an open day popup when the month window really
-						// shifted; a routine refresh must not close what is read.
-						windowChanged := newest != "" && len(d.Months) > 0 && d.Months[0].Key != newest
-						if windowChanged {
-							model.monthIdx = 0
-							model.selected = -1
-						}
-						if model.monthIdx >= len(d.Months) {
-							model.monthIdx = 0
-							model.selected = -1
-						}
-						if model.widget != nil {
-							model.widget.RequestPaint()
-						}
+						model.applyData(d)
 					})
 				}
 			}

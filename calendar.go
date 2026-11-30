@@ -38,14 +38,16 @@ const (
 	lockY        float32 = 30
 	lockR        float32 = 11
 
-	// Zoom controls live between the tabs and the lock icon. Clicking the
-	// percentage label resets to 100%.
-	zoomOutX, zoomInX float32 = 278, 326
-	zoomY, zoomR      float32 = 30, 9
-	zoomLabelX        float32 = 290
-	zoomLabelY        float32 = 24
-	zoomLabelW        float32 = 24
-	zoomLabelH        float32 = 12
+	// The header's right-hand control cluster, left to right: manual refresh,
+	// zoom out / percentage / zoom in, lock. Clicking the percentage resets to
+	// 100%. Squeezed into the ~116px left between the tabs and the card edge.
+	refreshX, refreshY, refreshR float32 = 266, 30, 9
+	zoomOutX, zoomInX            float32 = 286, 332
+	zoomY, zoomR                 float32 = 30, 9
+	zoomLabelX                   float32 = 297
+	zoomLabelY                   float32 = 24
+	zoomLabelW                   float32 = 24
+	zoomLabelH                   float32 = 12
 
 	// Popup geometry. The taller popup fits the day summary plus a quota
 	// section for all three services.
@@ -72,6 +74,7 @@ const (
 	hitZoomOut   = 5
 	hitZoomIn    = 6
 	hitZoomReset = 7
+	hitRefresh   = 8
 	hitDayMin    = 100
 )
 
@@ -92,12 +95,44 @@ type appModel struct {
 	tracker   *workTracker
 	app       ui.App
 
+	// Manual refresh state. Both fields are touched only on the GUI thread:
+	// the click handler sets refreshing, and the posted callback clears it.
+	refreshing  bool
+	lastRefresh time.Time
+	refreshStop chan struct{} // shared with the periodic refresh loop
+
 	trackerStop chan struct{}
 	trackerDone chan struct{}
 }
 
 func (m *appModel) saveSettings() {
 	saveSettings(settings{Locked: m.locked, X: m.winX, Y: m.winY, Zoom: float64(m.zoom)})
+}
+
+// applyData installs a freshly loaded snapshot on the GUI thread. Both the
+// periodic ticker and the manual refresh button go through here so the month
+// window and open popups are handled identically.
+func (m *appModel) applyData(d *AppData) {
+	newest := ""
+	if m.data != nil && len(m.data.Months) > 0 {
+		newest = m.data.Months[0].Key
+	}
+	m.data = d
+	// The newest page must stay the system's current month. Only drop an open
+	// day popup when the month window really shifted; a routine refresh must
+	// not close what is being read.
+	windowChanged := newest != "" && len(d.Months) > 0 && d.Months[0].Key != newest
+	if windowChanged {
+		m.monthIdx = 0
+		m.selected = -1
+	}
+	if m.monthIdx >= len(d.Months) {
+		m.monthIdx = 0
+		m.selected = -1
+	}
+	if m.widget != nil {
+		m.widget.RequestPaint()
+	}
 }
 
 func (m *appModel) curMonth() *MonthData {
@@ -167,6 +202,42 @@ func (w *calendarWidget) setZoom(z float32) {
 	w.RequestPaint()
 }
 
+// requestRefresh reloads token/quota data on demand. The load itself runs off
+// the GUI thread; only the final state change is posted back. Repeated clicks
+// while a refresh is in flight are ignored so a slow API cannot queue up a
+// pile of overlapping requests.
+func (w *calendarWidget) requestRefresh() {
+	m := w.model
+	if m == nil || m.refreshing || m.app == nil {
+		return
+	}
+	m.refreshing = true
+	w.RequestPaint()
+	go func() {
+		d, err := loadData()
+		if m.refreshStop != nil {
+			select {
+			case <-m.refreshStop:
+				return // shutting down; no UI to post to
+			default:
+			}
+		}
+		if err != nil || d == nil {
+			m.app.Post(func() {
+				m.refreshing = false
+				w.RequestPaint()
+			})
+			return
+		}
+		m.app.Post(func() {
+			m.applyData(d)
+			m.refreshing = false
+			m.lastRefresh = time.Now()
+			w.RequestPaint()
+		})
+	}()
+}
+
 func pointInRect(p geometry.Point, x, y, w, h float32) bool {
 	return p.X >= x && p.X <= x+w && p.Y >= y && p.Y <= y+h
 }
@@ -201,6 +272,9 @@ func (m *appModel) hitTest(widgetPos geometry.Point, popupOpen bool) int {
 	}
 	if pointInCircle(dp, lockX, lockY, lockR) {
 		return hitLock
+	}
+	if pointInCircle(dp, refreshX, refreshY, refreshR) {
+		return hitRefresh
 	}
 	if pointInCircle(dp, zoomOutX, zoomY, zoomR) {
 		return hitZoomOut
@@ -335,6 +409,8 @@ func (v *calendarView) Mount(ui.BuildContext) gui.Widget {
 		case a == hitLock:
 			m.locked = !m.locked
 			m.saveSettings()
+		case a == hitRefresh:
+			w.requestRefresh()
 		case a == hitZoomOut:
 			w.setZoom(m.zoom - 0.1)
 		case a == hitZoomIn:
@@ -685,7 +761,8 @@ func (w *calendarWidget) paintHeader(p gui.Painter) {
 		}
 	}
 
-	// Shared lock and zoom controls use the same geometry on both pages.
+	// Shared refresh / lock and zoom controls use the same geometry on both pages.
+	w.paintRefresh(p)
 	w.paintLock(p)
 	w.paintZoomControls(p)
 

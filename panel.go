@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"sort"
 	"time"
 
@@ -257,6 +258,7 @@ func (w *calendarWidget) paintPanelHeader(p gui.Painter) {
 		typography.FontWeightSemibold, graphics.RGB(242, 244, 248), typography.TextAlignBegin)
 
 	w.paintTabs(p)
+	w.paintRefresh(p)
 	w.paintLock(p)
 	w.paintZoomControls(p)
 	p.DrawLine(geometry.Point{X: contentX, Y: 90}, geometry.Point{X: 372, Y: 90}, 1, graphics.RGBA(54, 60, 78, 255))
@@ -315,6 +317,63 @@ func (w *calendarWidget) paintLock(p gui.Painter) {
 		p.DrawLine(geometry.Point{X: lockX - 3, Y: lockY - 6}, geometry.Point{X: lockX + 2, Y: lockY - 6}, sw, lockCol)
 	}
 	p.FillRoundRect(geometry.Rect(lockX-5, lockY-2, 10, 8), 2, lockCol)
+}
+
+// paintRefresh draws the shared manual-refresh button. While a reload is in
+// flight the icon turns purple, giving immediate feedback without a modal or
+// a focus-stealing progress window.
+func (w *calendarWidget) paintRefresh(p gui.Painter) {
+	m := w.model
+	active := w.hover == hitRefresh || m.refreshing
+	bg := graphics.RGBA(38, 43, 57, 255)
+	if active {
+		bg = graphics.RGBA(72, 78, 100, 255)
+	}
+	p.FillEllipse(geometry.Point{X: refreshX, Y: refreshY}, refreshR, refreshR, bg)
+
+	col := graphics.RGB(160, 168, 186)
+	if active {
+		col = graphics.RGB(236, 240, 248)
+	}
+	if m.refreshing {
+		col = graphics.RGB(168, 150, 255)
+	}
+
+	// Circular arrow drawn as short strokes (280° arc with a top gap) plus an
+	// arrowhead, so it does not depend on a glyph being present in the font.
+	const (
+		start = 300.0 // upper-right
+		end   = 580.0 // 580-360 = 220°, upper-left
+		step  = 20.0
+		r     = float32(4.6)
+	)
+	pt := func(deg float64) geometry.Point {
+		rad := deg * math.Pi / 180
+		return geometry.Point{
+			X: refreshX + r*float32(math.Cos(rad)),
+			Y: refreshY + r*float32(math.Sin(rad)),
+		}
+	}
+	var prev geometry.Point
+	for a := start; a <= end; a += step {
+		cur := pt(a)
+		if a > start {
+			p.DrawLine(prev, cur, 1.7, col)
+		}
+		prev = cur
+	}
+	rad := end * math.Pi / 180
+	tip := pt(end)
+	tx, ty := float32(-math.Sin(rad)), float32(math.Cos(rad)) // travel direction
+	nx, ny := float32(math.Cos(rad)), float32(math.Sin(rad))  // radial
+	back := func(sign float32) geometry.Point {
+		return geometry.Point{
+			X: tip.X - 3.4*(0.82*tx+sign*0.57*nx),
+			Y: tip.Y - 3.4*(0.82*ty+sign*0.57*ny),
+		}
+	}
+	p.DrawLine(tip, back(1), 1.7, col)
+	p.DrawLine(tip, back(-1), 1.7, col)
 }
 
 func panelSection(p gui.Painter, label string, y float32, right string) {
