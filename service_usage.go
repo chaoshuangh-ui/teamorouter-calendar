@@ -16,6 +16,7 @@ import (
 const (
 	codexSessionsRoot = `C:\Users\32517\.codex\sessions`
 	antiUsageCache    = `C:\Users\32517\.gemini\config\obsidian-prism-usage-rollup-cache.json`
+	antiTelemetryRoot = `C:\Users\32517\.gemini\antigravity\sidecar_data\obsidian-prism\telemetry\history-v1`
 )
 
 // mergeServiceUsage adds token components and folds model rows together by
@@ -209,9 +210,36 @@ type antiUsageCacheFile struct {
 	} `json:"scopes"`
 }
 
+// antiCum is a running total of one conversation's token components.
+type antiCum struct {
+	In, Out, CacheRead, CacheWrite int64
+}
+
+func (c antiCum) total() int64 { return c.In + c.Out + c.CacheRead + c.CacheWrite }
+
+// antiTelemetryFile is the live per-conversation snapshot kept by the
+// Antigravity sidecar. Its counts are cumulative for the conversation, so the
+// difference against the rollup cache is usage not yet folded into the cache.
+type antiTelemetryFile struct {
+	ConversationID string `json:"conversationId"`
+	SavedAt        string `json:"savedAt"`
+	Metrics        struct {
+		LastActiveAt string `json:"lastActiveAt"`
+		Model        string `json:"model"`
+		Counts       struct {
+			Input      int64 `json:"input"`
+			Output     int64 `json:"output"`
+			CacheRead  int64 `json:"cacheRead"`
+			CacheWrite int64 `json:"cacheWrite"`
+		} `json:"counts"`
+	} `json:"metrics"`
+}
+
 // loadAntiDaily reads the rollup cache already maintained by the local
 // Antigravity plugin. Subagent conversations are skipped because their tokens
-// are already included in the parent conversation's totals.
+// are already included in the parent conversation's totals. The sidecar's live
+// telemetry snapshot is used to cover the gap when the cache lags behind (the
+// plugin only refreshes it when it next analyses that conversation).
 func loadAntiDaily() map[string]ServiceUsage {
 	out := map[string]ServiceUsage{}
 	b, err := os.ReadFile(antiUsageCache)
@@ -222,11 +250,26 @@ func loadAntiDaily() map[string]ServiceUsage {
 	if err := json.Unmarshal(b, &cache); err != nil {
 		return out
 	}
-	for _, entry := range cache.Scopes.Local {
+	cumByConv := map[string]map[string]antiCum{}
+	latestDayByConv := map[string]string{}
+	for id, entry := range cache.Scopes.Local {
 		if entry.Record.Subagent || entry.Record.ParentID != "" {
 			continue
 		}
-		for day, d := range entry.Record.Days {
+		days := make([]string, 0, len(entry.Record.Days))
+		for day := range entry.Record.Days {
+			days = append(days, day)
+		}
+		sort.Strings(days)
+		running := antiCum{}
+		byDay := map[string]antiCum{}
+		for _, day := range days {
+			d := entry.Record.Days[day]
+			running.In += d.Input
+			running.Out += d.Output
+			running.CacheRead += d.CacheRead
+			running.CacheWrite += d.CacheWrite
+			byDay[day] = running
 			u := ServiceUsage{In: d.Input, Out: d.Output, CacheRead: d.CacheRead, CacheWrite: d.CacheWrite}
 			for name, m := range d.Models {
 				u.Models = append(u.Models, ModelUsage{Name: name, Tokens: m.Total})
@@ -235,6 +278,108 @@ func loadAntiDaily() map[string]ServiceUsage {
 			mergeServiceUsage(&v, u)
 			out[day] = v
 		}
+		cumByConv[id] = byDay
+		if len(days) > 0 {
+			latestDayByConv[id] = days[len(days)-1]
+		}
 	}
+	applyAntiTelemetry(out, cumByConv, latestDayByConv)
 	return out
+}
+
+type antiTelemetrySnapshot struct {
+	day     string
+	savedAt time.Time
+	parts   antiCum
+	model   string
+}
+
+// loadAntiTelemetrySnapshots keeps the newest live snapshot per conversation.
+// A conversation can appear under more than one account directory.
+func loadAntiTelemetrySnapshots() map[string]antiTelemetrySnapshot {
+	latest := map[string]antiTelemetrySnapshot{}
+	_ = filepath.WalkDir(antiTelemetryRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".json") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		var f antiTelemetryFile
+		if json.Unmarshal(b, &f) != nil || f.ConversationID == "" {
+			return nil
+		}
+		saved, err := time.Parse(time.RFC3339Nano, f.SavedAt)
+		if err != nil {
+			return nil
+		}
+		active := f.Metrics.LastActiveAt
+		if active == "" {
+			active = f.SavedAt
+		}
+		at, err := time.Parse(time.RFC3339Nano, active)
+		if err != nil {
+			at = saved
+		}
+		parts := antiCum{
+			In:         f.Metrics.Counts.Input,
+			Out:        f.Metrics.Counts.Output,
+			CacheRead:  f.Metrics.Counts.CacheRead,
+			CacheWrite: f.Metrics.Counts.CacheWrite,
+		}
+		if parts.total() <= 0 {
+			return nil
+		}
+		snap := antiTelemetrySnapshot{day: at.In(time.Local).Format("2006-01-02"), savedAt: saved, parts: parts, model: f.Metrics.Model}
+		if prev, ok := latest[f.ConversationID]; !ok || snap.savedAt.After(prev.savedAt) {
+			latest[f.ConversationID] = snap
+		}
+		return nil
+	})
+	return latest
+}
+
+// applyAntiTelemetry adds usage recorded after the rollup cache's last day.
+// Only the part above the cache's cumulative total is added, so once the cache
+// catches up the delta is 0 and nothing is double-counted.
+func applyAntiTelemetry(out map[string]ServiceUsage, cumByConv map[string]map[string]antiCum, latestDayByConv map[string]string) {
+	mergeAntiTelemetrySnapshots(out, loadAntiTelemetrySnapshots(), cumByConv, latestDayByConv)
+}
+
+func mergeAntiTelemetrySnapshots(out map[string]ServiceUsage, latest map[string]antiTelemetrySnapshot, cumByConv map[string]map[string]antiCum, latestDayByConv map[string]string) {
+	for id, snap := range latest {
+		if cutoff, ok := latestDayByConv[id]; ok && snap.day < cutoff {
+			continue
+		}
+		cached := antiCum{}
+		for day, c := range cumByConv[id] {
+			if day <= snap.day && c.total() > cached.total() {
+				cached = c
+			}
+		}
+		delta := antiCum{}
+		if v := snap.parts.In - cached.In; v > 0 {
+			delta.In = v
+		}
+		if v := snap.parts.Out - cached.Out; v > 0 {
+			delta.Out = v
+		}
+		if v := snap.parts.CacheRead - cached.CacheRead; v > 0 {
+			delta.CacheRead = v
+		}
+		if v := snap.parts.CacheWrite - cached.CacheWrite; v > 0 {
+			delta.CacheWrite = v
+		}
+		if delta.total() <= 0 {
+			continue
+		}
+		u := ServiceUsage{In: delta.In, Out: delta.Out, CacheRead: delta.CacheRead, CacheWrite: delta.CacheWrite}
+		if snap.model != "" {
+			u.Models = []ModelUsage{{Name: snap.model, Tokens: delta.total()}}
+		}
+		v := out[snap.day]
+		mergeServiceUsage(&v, u)
+		out[snap.day] = v
+	}
 }
