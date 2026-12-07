@@ -607,7 +607,7 @@ type weatherData struct {
 	Temp      float64
 }
 
-var panelHTTP = &http.Client{Timeout: 12 * time.Second}
+var panelHTTP = newAPIClient(12 * time.Second)
 
 func fetchWeather(p *panelState) weatherData {
 	var out weatherData

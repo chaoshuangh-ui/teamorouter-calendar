@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/sys/windows/registry"
 	_ "modernc.org/sqlite"
 )
 
@@ -25,9 +28,87 @@ const (
 // Reuse clients so keep-alive connections survive the minute-by-minute
 // refreshes instead of being rebuilt for every request.
 var (
-	apiHTTP10 = &http.Client{Timeout: 10 * time.Second}
-	apiHTTP15 = &http.Client{Timeout: 15 * time.Second}
+	apiHTTP10 = newAPIClient(10 * time.Second)
+	apiHTTP15 = newAPIClient(15 * time.Second)
 )
+
+var (
+	winProxyOnce sync.Once
+	winProxyURL  *url.URL
+)
+
+// windowsSystemProxy reads the current user's WinINET proxy setting. It is used
+// as a fallback when no HTTP(S)_PROXY env var is set, so the widget works on
+// machines that configure proxy only at the system level (common on Windows).
+func windowsSystemProxy() *url.URL {
+	winProxyOnce.Do(func() {
+		k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Internet Settings`, registry.QUERY_VALUE)
+		if err != nil {
+			return
+		}
+		defer k.Close()
+		enabled, _, err := k.GetIntegerValue("ProxyEnable")
+		if err != nil || enabled == 0 {
+			return
+		}
+		server, _, err := k.GetStringValue("ProxyServer")
+		if err != nil {
+			return
+		}
+		server = strings.TrimSpace(server)
+		if server == "" {
+			return
+		}
+		// ProxyServer can be "host:port" or "http=host:port;https=host:port".
+		if strings.Contains(server, "=") {
+			for _, part := range strings.Split(server, ";") {
+				part = strings.TrimSpace(part)
+				for _, scheme := range []string{"https=", "http="} {
+					if strings.HasPrefix(strings.ToLower(part), scheme) {
+						server = part[len(scheme):]
+						break
+					}
+				}
+				if server != "" && !strings.Contains(server, "=") {
+					break
+				}
+			}
+		}
+		if !strings.Contains(server, "://") {
+			server = "http://" + server
+		}
+		u, err := url.Parse(server)
+		if err != nil || u.Host == "" {
+			return
+		}
+		winProxyURL = u
+	})
+	return winProxyURL
+}
+
+func proxyFromEnvOrWindows(req *http.Request) (*url.URL, error) {
+	// Honor explicit env vars first (standard Go behavior).
+	if u, err := http.ProxyFromEnvironment(req); err != nil || u != nil {
+		return u, err
+	}
+	// Fall back to the Windows system proxy so requests work on machines that
+	// only configure proxy in system settings (e.g. Clash/V2Ray).
+	// Skip loopback addresses to avoid breaking local services (e.g. Antigravity).
+	host := req.URL.Hostname()
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return nil, nil
+	}
+	if p := windowsSystemProxy(); p != nil {
+		return p, nil
+	}
+	return nil, nil
+}
+
+func newAPIClient(timeout time.Duration) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = proxyFromEnvOrWindows
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
 
 // ModelUsage is one model's contribution to a single day.
 type ModelUsage struct {
@@ -178,77 +259,131 @@ func loadData() (*AppData, error) {
 	for _, f := range tokenFields {
 		cols = append(cols, f)
 	}
-	// Only the six-month window is displayed; scanning the whole history every
-	// minute wastes CPU and holds a read lock on the live opencode database.
+	// Query session_message for actual per-message token and cost data, so
+	// long-running sessions spanning multiple days correctly attribute usage
+	// to the day the message occurred rather than the session creation date.
+	// We fallback to session_v2 if session_message has no token rows.
 	cutoff := time.Now().AddDate(0, -numMonths, 0).UnixMilli()
-	q := fmt.Sprintf("select %s from session_v2 where time_created >= %d",
-		strings.Join(cols, ","), cutoff)
-	rows, err := db.Query(q)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	msgQuery := `
+SELECT 
+  time_created,
+  coalesce(json_extract(data, '$.model.id'), ''),
+  coalesce(json_extract(data, '$.model.providerID'), ''),
+  coalesce(json_extract(data, '$.cost'), 0),
+  coalesce(json_extract(data, '$.tokens.input'), 0),
+  coalesce(json_extract(data, '$.tokens.output'), 0),
+  coalesce(json_extract(data, '$.tokens.cache.read'), 0),
+  coalesce(json_extract(data, '$.tokens.cache.write'), 0),
+  coalesce(json_extract(data, '$.tokens.reasoning'), 0)
+FROM session_message 
+WHERE time_created >= ? 
+  AND json_extract(data, '$.tokens') IS NOT NULL`
 
-	// key -> aggregate
+	msgRows, msgErr := db.Query(msgQuery, cutoff)
 	agg := map[rawKey]*rawVal{}
-	for rows.Next() {
-		var created sql.NullInt64
-		var modelJSON sql.NullString
-		var cost sql.NullFloat64
-		tok := make([]sql.NullInt64, len(tokenFields))
-		dest := []any{&created, &modelJSON, &cost}
-		for i := range tok {
-			dest = append(dest, &tok[i])
-		}
-		if err := rows.Scan(dest...); err != nil {
-			continue
-		}
-		if !created.Valid || created.Int64 == 0 {
-			continue
-		}
-		day := time.UnixMilli(created.Int64).In(time.Local).Format("2006-01-02")
-		var mj struct {
-			ProviderID string `json:"providerID"`
-			ID         string `json:"id"`
-		}
-		if modelJSON.Valid && modelJSON.String != "" {
-			_ = json.Unmarshal([]byte(modelJSON.String), &mj)
-		}
-		if mj.ProviderID != "teamorouter" && mj.ProviderID != "teamorouter-claude" {
-			continue
-		}
-		k := rawKey{model: shortModel(mj.ID), day: day}
-		v := agg[k]
-		if v == nil {
-			v = &rawVal{}
-			agg[k] = v
-		}
-		if cost.Valid {
-			v.cost += cost.Float64
-		}
-		for i := range tok {
-			if !tok[i].Valid {
+	hasMsgData := false
+
+	if msgErr == nil {
+		defer msgRows.Close()
+		for msgRows.Next() {
+			var tc int64
+			var mID, pID string
+			var cost float64
+			var inp, outp, cr, cw, reas int64
+			if err := msgRows.Scan(&tc, &mID, &pID, &cost, &inp, &outp, &cr, &cw, &reas); err != nil {
 				continue
 			}
-			n := tok[i].Int64
-			v.tokens += n
-			switch tokenFields[i] {
-			case "tokens_input":
-				v.in += n
-			case "tokens_output":
-				v.out += n
-			case "tokens_cache_read":
-				v.cacheRead += n
-			case "tokens_cache_write":
-				v.cacheWrite += n
-			case "tokens_reasoning":
-				v.reasoning += n
+			if pID != "teamorouter" && pID != "teamorouter-claude" {
+				continue
 			}
+			hasMsgData = true
+			day := time.UnixMilli(tc).In(time.Local).Format("2006-01-02")
+			k := rawKey{model: shortModel(mID), day: day}
+			v := agg[k]
+			if v == nil {
+				v = &rawVal{}
+				agg[k] = v
+			}
+			v.cost += cost
+			v.in += inp
+			v.out += outp
+			v.cacheRead += cr
+			v.cacheWrite += cw
+			v.reasoning += reas
+			v.tokens += (inp + outp + cr + cw + reas)
+			v.count++
 		}
-		v.count++
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+
+	if !hasMsgData {
+		// Fallback for older database versions without session_message tokens
+		q := fmt.Sprintf("select %s from session_v2 where time_created >= %d",
+			strings.Join(cols, ","), cutoff)
+		rows, err := db.Query(q)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var created sql.NullInt64
+			var modelJSON sql.NullString
+			var cost sql.NullFloat64
+			tok := make([]sql.NullInt64, len(tokenFields))
+			dest := []any{&created, &modelJSON, &cost}
+			for i := range tok {
+				dest = append(dest, &tok[i])
+			}
+			if err := rows.Scan(dest...); err != nil {
+				continue
+			}
+			if !created.Valid || created.Int64 == 0 {
+				continue
+			}
+			day := time.UnixMilli(created.Int64).In(time.Local).Format("2006-01-02")
+			var mj struct {
+				ProviderID string `json:"providerID"`
+				ID         string `json:"id"`
+			}
+			if modelJSON.Valid && modelJSON.String != "" {
+				_ = json.Unmarshal([]byte(modelJSON.String), &mj)
+			}
+			if mj.ProviderID != "teamorouter" && mj.ProviderID != "teamorouter-claude" {
+				continue
+			}
+			k := rawKey{model: shortModel(mj.ID), day: day}
+			v := agg[k]
+			if v == nil {
+				v = &rawVal{}
+				agg[k] = v
+			}
+			if cost.Valid {
+				v.cost += cost.Float64
+			}
+			for i := range tok {
+				if !tok[i].Valid {
+					continue
+				}
+				n := tok[i].Int64
+				v.tokens += n
+				switch tokenFields[i] {
+				case "tokens_input":
+					v.in += n
+				case "tokens_output":
+					v.out += n
+				case "tokens_cache_read":
+					v.cacheRead += n
+				case "tokens_cache_write":
+					v.cacheWrite += n
+				case "tokens_reasoning":
+					v.reasoning += n
+				}
+			}
+			v.count++
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Index aggregates by day once: the old loop scanned every (model, day)
