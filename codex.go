@@ -75,12 +75,15 @@ func fetchCodexUsage() *CodexUsage {
 	var resp *http.Response
 	for attempt := 0; attempt < 3; attempt++ {
 		resp, err = client.Do(req)
-		if err == nil {
+		if err == nil && resp != nil {
 			break
+		}
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if err != nil {
+	if err != nil || resp == nil || resp.Body == nil {
 		out.Error = "network error"
 		return out
 	}

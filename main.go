@@ -1,7 +1,12 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -10,9 +15,58 @@ import (
 	"github.com/golang-gui/goui/platform/windows/sdk/winapi"
 	"github.com/golang-gui/goui/theme/modern"
 	"github.com/golang-gui/goui/ui"
+	"golang.org/x/sys/windows"
 )
 
+func crashLogPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return filepath.Join(os.TempDir(), "TeamoRouterCalendar-crash.log")
+	}
+	return filepath.Join(filepath.Dir(exe), "crash.log")
+}
+
+func writeCrash(where string, recovered any) {
+	f, err := os.OpenFile(crashLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "\n=== %s %s ===\n%v\n%s\n", time.Now().Format(time.RFC3339), where, recovered, debug.Stack())
+}
+
+func acquireSingleInstance() (windows.Handle, bool) {
+	name, err := windows.UTF16PtrFromString(`Local\TeamoRouterCalendar.Singleton`)
+	if err != nil {
+		return 0, true
+	}
+	h, err := windows.CreateMutex(nil, false, name)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			if h != 0 {
+				_ = windows.CloseHandle(h)
+			}
+			return 0, false
+		}
+		return 0, true
+	}
+	return h, true
+}
+
 func main() {
+	defer func() {
+		if r := recover(); r != nil {
+			writeCrash("main", r)
+			panic(r)
+		}
+	}()
+	mutex, ok := acquireSingleInstance()
+	if !ok {
+		return
+	}
+	if mutex != 0 {
+		defer windows.CloseHandle(mutex)
+	}
 	model := &appModel{selected: -1, dashRange: 1}
 	s := loadSettings()
 	model.locked = s.Locked
@@ -89,6 +143,23 @@ func main() {
 				}
 				if model.winX >= 0 && model.winY >= 0 {
 					x, y = model.winX, model.winY
+					// Clamp saved position to visible virtual screen so unplugging a
+					// monitor or changing DPI never traps the widget off-screen.
+					procGSM := user32.NewProc("GetSystemMetrics")
+					vx, _, _ := procGSM.Call(76) // SM_XVIRTUALSCREEN
+					vy, _, _ := procGSM.Call(77) // SM_YVIRTUALSCREEN
+					vw, _, _ := procGSM.Call(78) // SM_CXVIRTUALSCREEN
+					vh, _, _ := procGSM.Call(79) // SM_CYVIRTUALSCREEN
+					ivx, ivy, ivw, ivh := int(int32(vx)), int(int32(vy)), int(int32(vw)), int(int32(vh))
+					if ivw > 0 && ivh > 0 {
+						wpx := int(winW*model.zoom + 0.5)
+						hpx := int(winH*model.zoom + 0.5)
+						if x+wpx < ivx+50 || x > ivx+ivw-50 || y+hpx < ivy+50 || y > ivy+ivh-50 {
+							// Off-screen: fall back to top-right of primary screen
+							x = ivx + ivw - wpx - 24
+							y = ivy + 24
+						}
+					}
 				}
 				// Saved positions are screen coordinates, but SetWindowPos
 				// on a child window expects parent client coordinates.
@@ -125,6 +196,11 @@ func main() {
 		// the desktop attach in case the first paint ran before Explorer's
 		// desktop host existed.
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					writeCrash("refresh-goroutine", r)
+				}
+			}()
 			attachToDesktop()
 			retry := time.NewTimer(3 * time.Second)
 			defer retry.Stop()
@@ -143,6 +219,11 @@ func main() {
 						continue
 					}
 					app.Post(func() {
+						defer func() {
+							if r := recover(); r != nil {
+								writeCrash("refresh-applyData-post", r)
+							}
+						}()
 						model.applyData(d)
 					})
 				}
@@ -166,6 +247,11 @@ func main() {
 		model.trackerDone = make(chan struct{})
 		go func() {
 			defer close(model.trackerDone)
+			defer func() {
+				if r := recover(); r != nil {
+					writeCrash("tracker-goroutine", r)
+				}
+			}()
 			model.tracker.run(model.trackerStop)
 		}()
 

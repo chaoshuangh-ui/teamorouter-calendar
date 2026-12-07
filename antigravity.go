@@ -72,12 +72,15 @@ func fetchAntiQuota() *AntiQuota {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-codeium-csrf-token", hub.CsrfToken)
 		resp, err = client.Do(req)
-		if err == nil {
+		if err == nil && resp != nil {
 			break
+		}
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
-	if err != nil {
+	if err != nil || resp == nil || resp.Body == nil {
 		out.Error = "not running"
 		return out
 	}
